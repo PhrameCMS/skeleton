@@ -1,0 +1,315 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Tests\Mcp;
+
+use App\AppBootstrap;
+use App\AppConfig;
+use App\Mcp\StdioRunner;
+use DateTimeImmutable;
+use InvalidArgumentException;
+use PhrameCms\Cli\CliApplication;
+use PhrameCms\Cli\ExitCode;
+use PhrameCms\Mcp\Contract\McpServerInterface;
+use PhrameCms\User\Contract\TokenAuthenticatorInterface;
+use PhrameCms\User\Security\AgentTokenManager;
+use PHPUnit\Framework\TestCase;
+use RecursiveDirectoryIterator;
+use RecursiveIteratorIterator;
+use SplFileInfo;
+
+final class StdioRunnerTest extends TestCase
+{
+    private string $tempDir;
+
+    protected function setUp(): void
+    {
+        $this->tempDir = sys_get_temp_dir() . '/phrame-skeleton-mcp-' . bin2hex(random_bytes(8));
+        mkdir($this->tempDir, 0o775, true);
+    }
+
+    protected function tearDown(): void
+    {
+        if (!is_dir($this->tempDir)) {
+            return;
+        }
+
+        $iterator = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator($this->tempDir, RecursiveDirectoryIterator::SKIP_DOTS),
+            RecursiveIteratorIterator::CHILD_FIRST,
+        );
+
+        foreach ($iterator as $item) {
+            if ($item instanceof SplFileInfo) {
+                if ($item->isDir()) {
+                    rmdir($item->getPathname());
+                } else {
+                    unlink($item->getPathname());
+                }
+            }
+        }
+
+        rmdir($this->tempDir);
+    }
+
+    public function testMissingTokenReturnsAuthorizationDeniedWithStderrOnly(): void
+    {
+        [$runner] = $this->createRunner();
+
+        [$exitCode, $stdout, $stderr] = $this->invokeRunner($runner, ['bin/phrame-mcp'], [], '');
+
+        self::assertSame(ExitCode::AuthorizationDenied, $exitCode);
+        self::assertSame(3, $exitCode->value);
+        self::assertSame('', $stdout);
+        self::assertStringContainsString('Authentication required', $stderr);
+    }
+
+    public function testEmptyTokenFlagsAndPostTerminatorTokenAreRejected(): void
+    {
+        [$runner] = $this->createRunner();
+
+        foreach ([
+            ['bin/phrame-mcp', '--token='],
+            ['bin/phrame-mcp', '--token'],
+            ['bin/phrame-mcp', '--token', '   '],
+            ['bin/phrame-mcp', '--', '--token=phm_agent_ignored'],
+        ] as $argv) {
+            [$exitCode, $stdout, $stderr] = $this->invokeRunner($runner, $argv, ['PHRAME_MCP_TOKEN' => ''], '');
+            self::assertSame(ExitCode::AuthorizationDenied, $exitCode);
+            self::assertSame('', $stdout);
+            self::assertNotSame('', $stderr);
+        }
+    }
+
+    public function testInvalidRevokedAndExpiredTokensAreRejected(): void
+    {
+        [$runner, $tokenManager, $adminUserId] = $this->createRunner();
+
+        // Invalid token
+        [$exitInvalid, $stdoutInvalid, $stderrInvalid] = $this->invokeRunner(
+            $runner,
+            ['bin/phrame-mcp'],
+            [StdioRunner::ENV_TOKEN_KEY => 'phm_agent_invalid_token'],
+            '',
+        );
+        self::assertSame(ExitCode::AuthorizationDenied, $exitInvalid);
+        self::assertSame('', $stdoutInvalid);
+        self::assertStringContainsString('Authentication failed', $stderrInvalid);
+        self::assertStringNotContainsString('phm_agent_invalid_token', $stderrInvalid);
+
+        // Revoked token
+        $revoked = $tokenManager->issue('revoked-bot', ['*'], $adminUserId);
+        $tokenManager->revoke($revoked->token->id);
+
+        [$exitRevoked, $stdoutRevoked, $stderrRevoked] = $this->invokeRunner(
+            $runner,
+            ['bin/phrame-mcp', '--token=' . $revoked->plaintextToken],
+            [],
+            '',
+        );
+        self::assertSame(ExitCode::AuthorizationDenied, $exitRevoked);
+        self::assertSame('', $stdoutRevoked);
+        self::assertStringContainsString('revoked', strtolower($stderrRevoked));
+
+        // Expired token
+        $expired = $tokenManager->issue(
+            'expired-bot',
+            ['*'],
+            $adminUserId,
+            expiresAt: new DateTimeImmutable('-1 hour'),
+        );
+
+        [$exitExpired, $stdoutExpired, $stderrExpired] = $this->invokeRunner(
+            $runner,
+            ['bin/phrame-mcp', '--token', $expired->plaintextToken],
+            [],
+            '',
+        );
+        self::assertSame(ExitCode::AuthorizationDenied, $exitExpired);
+        self::assertSame('', $stdoutExpired);
+        self::assertStringContainsString('expired', strtolower($stderrExpired));
+    }
+
+    public function testValidTokenDispatchesInitializeToolsListAndToolsCallOverStdio(): void
+    {
+        [$runner, $tokenManager, $adminUserId] = $this->createRunner();
+        $issued = $tokenManager->issue('stdio-test-agent', ['*'], $adminUserId);
+
+        $stdinLines = implode("\n", [
+            json_encode([
+                'jsonrpc' => '2.0',
+                'id' => 1,
+                'method' => 'initialize',
+                'params' => [],
+            ], JSON_THROW_ON_ERROR),
+            json_encode([
+                'jsonrpc' => '2.0',
+                'id' => 2,
+                'method' => 'tools/list',
+                'params' => [],
+            ], JSON_THROW_ON_ERROR),
+            json_encode([
+                'jsonrpc' => '2.0',
+                'id' => 3,
+                'method' => 'tools/call',
+                'params' => [
+                    'name' => 'config.list',
+                    'arguments' => [],
+                ],
+            ], JSON_THROW_ON_ERROR),
+        ]) . "\n";
+
+        [$exitCode, $stdout, $stderr] = $this->invokeRunner(
+            $runner,
+            ['bin/phrame-mcp'],
+            [StdioRunner::ENV_TOKEN_KEY => $issued->plaintextToken],
+            $stdinLines,
+        );
+
+        self::assertSame(ExitCode::Ok, $exitCode);
+        self::assertSame('', $stderr);
+
+        $lines = array_values(array_filter(explode("\n", trim($stdout)), static fn(string $line): bool => $line !== ''));
+        self::assertCount(3, $lines);
+
+        $initResponse = json_decode($lines[0], true, 512, JSON_THROW_ON_ERROR);
+        self::assertIsArray($initResponse);
+        self::assertSame(1, $initResponse['id']);
+        self::assertIsArray($initResponse['result']);
+        self::assertIsArray($initResponse['result']['serverInfo']);
+        self::assertSame('phramecms-mcp', $initResponse['result']['serverInfo']['name']);
+
+        $toolsResponse = json_decode($lines[1], true, 512, JSON_THROW_ON_ERROR);
+        self::assertIsArray($toolsResponse);
+        self::assertSame(2, $toolsResponse['id']);
+        self::assertIsArray($toolsResponse['result']);
+        self::assertIsArray($toolsResponse['result']['tools']);
+        self::assertNotEmpty($toolsResponse['result']['tools']);
+
+        $callResponse = json_decode($lines[2], true, 512, JSON_THROW_ON_ERROR);
+        self::assertIsArray($callResponse);
+        self::assertSame(3, $callResponse['id']);
+        self::assertIsArray($callResponse['result']);
+        self::assertArrayNotHasKey('error', $callResponse);
+    }
+
+    public function testCliTokenFlagOverridesInvalidEnvToken(): void
+    {
+        [$runner, $tokenManager, $adminUserId] = $this->createRunner();
+        $issued = $tokenManager->issue('flag-precedence-agent', ['*'], $adminUserId);
+
+        $request = json_encode([
+            'jsonrpc' => '2.0',
+            'id' => 'init-flag',
+            'method' => 'initialize',
+            'params' => [],
+        ], JSON_THROW_ON_ERROR) . "\n";
+
+        foreach ([
+            ['bin/phrame-mcp', '--token=' . $issued->plaintextToken],
+            ['bin/phrame-mcp', '--token', $issued->plaintextToken],
+        ] as $argv) {
+            [$exitCode, $stdout, $stderr] = $this->invokeRunner(
+                $runner,
+                $argv,
+                [StdioRunner::ENV_TOKEN_KEY => 'phm_agent_wrong'],
+                $request,
+            );
+
+            self::assertSame(ExitCode::Ok, $exitCode);
+            self::assertSame('', $stderr);
+            $decoded = json_decode(trim($stdout), true, 512, JSON_THROW_ON_ERROR);
+            self::assertIsArray($decoded);
+            self::assertSame('init-flag', $decoded['id']);
+        }
+    }
+
+    public function testRejectsInvalidErrorStreamResource(): void
+    {
+        [$runner] = $this->createRunner();
+
+        $this->expectException(InvalidArgumentException::class);
+        /** @phpstan-ignore argument.type */
+        $runner->run(['bin/phrame-mcp'], [], error: 'not-a-stream');
+    }
+
+    /**
+     * @return array{StdioRunner, AgentTokenManager, string}
+     */
+    private function createRunner(): array
+    {
+        $kernel = AppBootstrap::boot(new AppConfig(
+            projectRoot: $this->tempDir,
+            dsn: 'memory://',
+            configSyncDir: $this->tempDir . '/config/sync',
+        ));
+        $container = $kernel->container();
+
+        $cli = $container->get(CliApplication::class);
+        self::assertInstanceOf(CliApplication::class, $cli);
+
+        $stdout = fopen('php://memory', 'wb+');
+        $stderr = fopen('php://memory', 'wb+');
+        self::assertIsResource($stdout);
+        self::assertIsResource($stderr);
+        try {
+            $exit = $cli->run(['bin/phrame', 'site:install', '--json'], $stdout, $stderr);
+            self::assertSame(ExitCode::Ok, $exit);
+            rewind($stdout);
+            $raw = stream_get_contents($stdout);
+            self::assertIsString($raw);
+            $payload = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
+            self::assertIsArray($payload);
+            self::assertIsArray($payload['admin_user']);
+            self::assertIsString($payload['admin_user']['id']);
+            $adminUserId = $payload['admin_user']['id'];
+        } finally {
+            fclose($stdout);
+            fclose($stderr);
+        }
+
+        $authenticator = $container->get(TokenAuthenticatorInterface::class);
+        $server = $container->get(McpServerInterface::class);
+        $tokenManager = $container->get(AgentTokenManager::class);
+        self::assertInstanceOf(TokenAuthenticatorInterface::class, $authenticator);
+        self::assertInstanceOf(McpServerInterface::class, $server);
+        self::assertInstanceOf(AgentTokenManager::class, $tokenManager);
+
+        return [new StdioRunner($authenticator, $server), $tokenManager, $adminUserId];
+    }
+
+    /**
+     * @param list<string> $argv
+     * @param array<string, string> $env
+     *
+     * @return array{ExitCode, string, string}
+     */
+    private function invokeRunner(StdioRunner $runner, array $argv, array $env, string $stdinContent): array
+    {
+        $input = fopen('php://memory', 'wb+');
+        $output = fopen('php://memory', 'wb+');
+        $error = fopen('php://memory', 'wb+');
+        self::assertIsResource($input);
+        self::assertIsResource($output);
+        self::assertIsResource($error);
+
+        try {
+            fwrite($input, $stdinContent);
+            rewind($input);
+
+            $exitCode = $runner->run($argv, $env, $input, $output, $error);
+
+            rewind($output);
+            rewind($error);
+            $out = stream_get_contents($output);
+            $err = stream_get_contents($error);
+
+            return [$exitCode, $out === false ? '' : $out, $err === false ? '' : $err];
+        } finally {
+            fclose($input);
+            fclose($output);
+            fclose($error);
+        }
+    }
+}

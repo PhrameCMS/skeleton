@@ -10,8 +10,13 @@ $finder = Finder::create()
     ->in([
         __DIR__ . '/src',
         __DIR__ . '/tests',
+        __DIR__ . '/public',
     ])
-    ->append([__FILE__]);
+    ->append([
+        __DIR__ . '/bin/phrame',
+        __DIR__ . '/bin/phrame-mcp',
+        __FILE__,
+    ]);
 
 return (new Config())
     ->setParallelConfig(ParallelConfigFactory::detect())

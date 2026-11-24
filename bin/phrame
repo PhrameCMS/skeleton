@@ -1,0 +1,46 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+use App\AppBootstrap;
+use App\AppConfig;
+use App\EnvLoader;
+use PhrameCms\Cli\CliApplication;
+
+require dirname(__DIR__) . '/vendor/autoload.php';
+
+$exitCode = (static function (): int {
+    $projectRoot = dirname(__DIR__);
+    $env = EnvLoader::load($projectRoot . '/.env');
+    $config = AppConfig::fromEnvironment($projectRoot, $env);
+    $kernel = AppBootstrap::boot($config);
+
+    $cli = $kernel->container()->get(CliApplication::class);
+    if (!$cli instanceof CliApplication) {
+        throw new RuntimeException(sprintf(
+            'Expected container service "%s" to be an instance of %s, got %s.',
+            CliApplication::class,
+            CliApplication::class,
+            get_debug_type($cli),
+        ));
+    }
+
+    $rawArgv = $_SERVER['argv'] ?? ['bin/phrame'];
+    $argv = [];
+    if (is_array($rawArgv)) {
+        foreach ($rawArgv as $arg) {
+            if (is_string($arg)) {
+                $argv[] = $arg;
+            }
+        }
+    }
+
+    if ($argv === []) {
+        $argv = ['bin/phrame'];
+    }
+
+    return $cli->run($argv)->value;
+})();
+
+exit($exitCode);
