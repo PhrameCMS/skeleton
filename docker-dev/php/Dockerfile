@@ -27,7 +27,11 @@ RUN set -eux; \
 COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer
 
 RUN printf '%s\n' \
+    '[global]' \
+    'error_log = /proc/self/fd/2' \
+    '' \
     '[www]' \
+    'access.log = /proc/self/fd/2' \
     'clear_env = no' \
     'catch_workers_output = yes' \
     > /usr/local/etc/php-fpm.d/zz-phrame.conf

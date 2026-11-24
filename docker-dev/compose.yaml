@@ -5,10 +5,13 @@ services:
   php:
     build:
       context: ./php
+    user: "${PHRAME_UID:-1000}:${PHRAME_GID:-1000}"
     working_dir: /app
     volumes:
       - ..:/app
     environment:
+      HOME: /tmp
+      COMPOSER_HOME: /tmp/composer
       PHRAME_DSN: ${PHRAME_DSN:-sqlite:/app/var/phrame.sqlite}
       PHRAME_CONFIG_SYNC_DIR: ${PHRAME_CONFIG_SYNC_DIR:-/app/config/sync}
       PHRAME_DEBUG: ${PHRAME_DEBUG:-1}

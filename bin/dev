@@ -95,6 +95,9 @@ if ((${#COMPOSE_ARGS[@]} == 0)); then
     exit 2
 fi
 
+export PHRAME_UID="${PHRAME_UID:-$(id -u)}"
+export PHRAME_GID="${PHRAME_GID:-$(id -g)}"
+
 CMD=(docker compose)
 if [[ -f "${PROJECT_ROOT}/.env" ]]; then
     CMD+=(--env-file .env)

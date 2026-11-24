@@ -53,6 +53,8 @@ Install Composer dependencies inside the PHP container if `vendor/` is not yet p
 ./bin/dev exec php composer install
 ```
 
+> `./bin/dev` automatically maps the `php` container user to your host `UID:GID` (`PHRAME_UID`/`PHRAME_GID`), keeping `var/` and `config/sync/` cleanly writable by both CLI commands and HTTP requests without `root`-owned files.
+
 ### 2. Run the idempotent installer
 
 Initialize all database schemas, create the default `admin` role & administrator account, and mint a scoped AI Agent Token:
@@ -209,6 +211,8 @@ Add `--json` to any command for structured JSON output, or `--actor-id=<admin-us
 | `PHRAME_MCP_TOKEN` | *(unset)* | Scoped AI Agent Token used by `bin/phrame-mcp` when `--token` is not passed |
 | `PHRAME_MCP_AUDIT_DEFAULT_LIMIT` | `100` | Default entry limit returned by MCP audit resources |
 | `PHRAME_HTTP_PORT` | `8080` | Host port bound by `nginx` in `docker-dev/compose.yaml` |
+| `PHRAME_UID` | `1000` (host `id -u` via `bin/dev`) | Non-root UID used by the `php` container in `docker-dev/compose.yaml` |
+| `PHRAME_GID` | `1000` (host `id -g` via `bin/dev`) | Non-root GID used by the `php` container in `docker-dev/compose.yaml` |
 | `PHRAME_DB_NAME` | `phrame` | Local Docker dev database name for Postgres/MariaDB overlays |
 | `PHRAME_DB_USER` | `phrame` | Local Docker dev database user for Postgres/MariaDB overlays |
 | `PHRAME_DB_PASSWORD` | `phrame_dev` | Local Docker dev database password for Postgres/MariaDB overlays |

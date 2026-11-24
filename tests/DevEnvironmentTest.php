@@ -201,7 +201,11 @@ final class DevEnvironmentTest extends TestCase
         self::assertIsArray($defaultServices['php'] ?? null);
         self::assertIsArray($defaultServices['php']['build'] ?? null);
         self::assertSame('./php', $defaultServices['php']['build']['context'] ?? null);
+        self::assertSame('${PHRAME_UID:-1000}:${PHRAME_GID:-1000}', $defaultServices['php']['user'] ?? null);
         self::assertSame(['..:/app'], $defaultServices['php']['volumes'] ?? null);
+        self::assertIsArray($defaultServices['php']['environment'] ?? null);
+        self::assertSame('/tmp/composer', $defaultServices['php']['environment']['COMPOSER_HOME'] ?? null);
+        self::assertSame('/tmp', $defaultServices['php']['environment']['HOME'] ?? null);
 
         self::assertIsArray($defaultServices['nginx'] ?? null);
         self::assertSame(
@@ -258,6 +262,68 @@ final class DevEnvironmentTest extends TestCase
         self::assertStringContainsString('pdo_pgsql', $dockerfile);
         self::assertStringContainsString('pdo_mysql', $dockerfile);
         self::assertStringContainsString('composer:2', $dockerfile);
+        self::assertStringContainsString('error_log = /proc/self/fd/2', $dockerfile);
+        self::assertStringContainsString('access.log = /proc/self/fd/2', $dockerfile);
+    }
+
+    public function testBinDevExportsHostUidAndGidAndRespectsOverrides(): void
+    {
+        $sandbox = $this->createBinDevSandbox(withDotEnv: false);
+        $fakeBinDir = $sandbox . '/fake-bin';
+        self::assertTrue(mkdir($fakeBinDir, 0o755, true));
+
+        $fakeDocker = $fakeBinDir . '/docker';
+        $shim = "#!/usr/bin/env bash\nprintf 'PHRAME_UID=%s\\nPHRAME_GID=%s\\nARGS=%s\\n' \"\${PHRAME_UID:-}\" \"\${PHRAME_GID:-}\" \"\$*\"\n";
+        self::assertNotFalse(file_put_contents($fakeDocker, $shim));
+        self::assertTrue(chmod($fakeDocker, 0o755));
+
+        $idUid = new Process(['id', '-u'], $this->projectRoot);
+        $idUid->run();
+        self::assertSame(0, $idUid->getExitCode(), $idUid->getErrorOutput());
+        $expectedUid = trim($idUid->getOutput());
+
+        $idGid = new Process(['id', '-g'], $this->projectRoot);
+        $idGid->run();
+        self::assertSame(0, $idGid->getExitCode(), $idGid->getErrorOutput());
+        $expectedGid = trim($idGid->getOutput());
+
+        $pathEnv = $fakeBinDir . PATH_SEPARATOR . (is_string(getenv('PATH')) ? getenv('PATH') : '/usr/bin:/bin');
+
+        $defaultProcess = new Process(
+            [$sandbox . '/bin/dev', 'up', '-d'],
+            $sandbox,
+            [
+                'PATH' => $pathEnv,
+                'PHRAME_UID' => false,
+                'PHRAME_GID' => false,
+            ],
+        );
+        $defaultProcess->run();
+
+        self::assertSame(0, $defaultProcess->getExitCode(), $defaultProcess->getErrorOutput());
+        self::assertSame('', $defaultProcess->getErrorOutput());
+        self::assertSame(
+            sprintf("PHRAME_UID=%s\nPHRAME_GID=%s\nARGS=compose -f docker-dev/compose.yaml up -d", $expectedUid, $expectedGid),
+            trim($defaultProcess->getOutput()),
+        );
+
+        $overrideProcess = new Process(
+            [$sandbox . '/bin/dev', 'up', '-d'],
+            $sandbox,
+            [
+                'PATH' => $pathEnv,
+                'PHRAME_UID' => '2048',
+                'PHRAME_GID' => '2049',
+            ],
+        );
+        $overrideProcess->run();
+
+        self::assertSame(0, $overrideProcess->getExitCode(), $overrideProcess->getErrorOutput());
+        self::assertSame('', $overrideProcess->getErrorOutput());
+        self::assertSame(
+            "PHRAME_UID=2048\nPHRAME_GID=2049\nARGS=compose -f docker-dev/compose.yaml up -d",
+            trim($overrideProcess->getOutput()),
+        );
     }
 
     public function testDockerComposeConfigValidatesWhenDockerCliIsAvailable(): void
