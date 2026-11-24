@@ -2,17 +2,236 @@
 
 Runnable PHP 8.5 starter project template for **PhrameCMS** (`composer create-project phramecms/skeleton`).
 
-Requires the [`phramecms/cms`](https://git.itsup.dk/PhrameCMS/cms) metapackage (bundling `core` and all 8 official modules) and adds the minimal project entrypoints needed to run a live PhrameCMS instance:
+Requires the [`phramecms/cms`](https://git.itsup.dk/PhrameCMS/cms) metapackage (bundling `core` and all 8 official modules) and provides thin, production-safe entrypoints to run a live PhrameCMS instance:
 
 - `public/index.php` — PSR-7/PSR-15 HTTP SAPI entrypoint (Headless REST API, OpenAPI 3.1, Streamable HTTP MCP)
 - `bin/phrame` — Structured CLI binary (`site:install`, `modules:list`, `op:list`, `op:describe`, `op:run`, `--json`)
-- `bin/phrame-mcp` — Authenticated Stdio MCP server for local AI agents
+- `bin/phrame-mcp` — Deny-by-default authenticated Stdio MCP server for local AI agents
+- `bin/dev` — Local Docker Compose helper (`nginx` + `php:8.5-fpm-alpine`) with selectable database backend overlays
 - `config/sync/` — Git-tracked canonical JSON configuration sync directory
+
+---
 
 ## Requirements
 
-- PHP `^8.5` (with `pdo_sqlite`, `pdo_pgsql`, or `pdo_mysql`)
-- Composer `^2.8`
+- **Docker path**: Docker Engine + Docker Compose v2
+- **Bare PHP path**: PHP `^8.5` (with `pdo_sqlite`, `pdo_pgsql`, or `pdo_mysql`) and Composer `^2.8`
+
+---
+
+## Quickstart — Docker (`nginx` + `php-fpm`, Recommended for Local Dev)
+
+### 1. Start the local stack
+
+By default, PhrameCMS runs **only 2 containers** (`nginx` + `php`) backed by SQLite at `var/phrame.sqlite` (no database container required):
+
+```bash
+./bin/dev up -d
+# Equivalent raw command:
+docker compose up -d
+```
+
+To develop against **PostgreSQL** or **MariaDB** instead, pass `--db-backend=postgres` or `--db-backend=mariadb` (which composes the matching overlay file from `docker/`):
+
+```bash
+# PostgreSQL 17
+./bin/dev up --db-backend=postgres -d
+# Equivalent raw command:
+docker compose -f compose.yaml -f docker/compose.postgres.yaml up -d
+
+# MariaDB 11.8
+./bin/dev up --db-backend=mariadb -d
+# Equivalent raw command:
+docker compose -f compose.yaml -f docker/compose.mariadb.yaml up -d
+```
+
+Install Composer dependencies inside the PHP container if `vendor/` is not yet present:
+
+```bash
+./bin/dev exec php composer install
+```
+
+### 2. Run the idempotent installer
+
+Initialize all database schemas, create the default `admin` role & administrator account, and mint a scoped AI Agent Token:
+
+```bash
+./bin/dev exec php ./bin/phrame site:install \
+  --issue-agent-token \
+  --agent-name=dev-agent \
+  --agent-scopes='*'
+```
+
+> Save the generated admin password and `plaintext_token` shown once in the output. Re-running `site:install` is 100% idempotent and never overwrites an existing admin password. Pass `--json` for machine-readable output.
+
+### 3. Verify the live HTTP API
+
+```bash
+curl -fsS http://127.0.0.1:8080/api/v1/openapi.json | head -c 300
+```
+
+Stop containers when finished:
+
+```bash
+./bin/dev down
+# Or with an overlay:
+./bin/dev down --db-backend=postgres
+```
+
+---
+
+## Quickstart — Bare PHP (No Docker)
+
+### 1. Create the project and install dependencies
+
+```bash
+composer create-project phramecms/skeleton my-phrame-site --stability=dev
+cd my-phrame-site
+```
+
+Or if you cloned this repository directly:
+
+```bash
+composer install
+```
+
+### 2. Configure environment
+
+```bash
+cp .env.example .env
+```
+
+By default, leaving `PHRAME_DSN=` empty uses SQLite at `<project-root>/var/phrame.sqlite`.
+
+### 3. Run the installer
+
+```bash
+./bin/phrame site:install \
+  --issue-agent-token \
+  --agent-name=dev-agent \
+  --agent-scopes='*'
+```
+
+### 4. Start the local HTTP server
+
+```bash
+composer serve
+```
+
+This starts PHP's built-in server at `http://127.0.0.1:8080` serving `public/index.php`.
+
+### 5. Verify HTTP API & CLI
+
+```bash
+curl -fsS http://127.0.0.1:8080/api/v1/openapi.json | head -c 300
+./bin/phrame op:list --json
+```
+
+---
+
+## Connecting AI Agents via MCP
+
+All MCP transports enforce **deny-by-default** authentication via `TokenAuthenticatorInterface` and execute every mutation through `OperationBus` with full RBAC scope enforcement and audit logging.
+
+First, mint a **least-privilege** scoped token tailored to the agent's task (rather than `*`):
+
+```bash
+./bin/phrame site:install \
+  --issue-agent-token \
+  --agent-name=content-assistant \
+  --agent-scopes='schema.read,entity.content.article.read,entity.content.article.create' \
+  --json
+```
+
+### Option A: Stdio MCP (`./bin/phrame-mcp`)
+
+Add the following entry to your MCP client configuration (e.g., Claude Desktop, Cursor, Antigravity, or any MCP-compatible IDE):
+
+```json
+{
+  "mcpServers": {
+    "phramecms": {
+      "command": "/path/to/your-project/bin/phrame-mcp",
+      "env": {
+        "PHRAME_MCP_TOKEN": "<YOUR_SCOPED_AGENT_TOKEN>"
+      }
+    }
+  }
+}
+```
+
+You can also pass the token via `--token=<YOUR_SCOPED_AGENT_TOKEN>`. If the token is missing, invalid, expired, or revoked, `bin/phrame-mcp` writes a diagnostic to `stderr` (leaving `stdout` empty) and exits with code `3`.
+
+### Option B: Streamable HTTP MCP (`POST /mcp`)
+
+Send JSON-RPC 2.0 requests to `POST http://127.0.0.1:8080/mcp` with a Bearer Agent Token:
+
+```bash
+curl -fsS -X POST http://127.0.0.1:8080/mcp \
+  -H "Authorization: Bearer <YOUR_SCOPED_AGENT_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+```
+
+---
+
+## Configuration Sync Workflow
+
+PhrameCMS stores active configuration in the database (`DatabaseConfigStorage`) and syncs canonical, deterministically sorted JSON files with `config/sync/` (`FileConfigStorage`) so schema and site configuration can be reviewed in Git and deployed safely across environments.
+
+```bash
+# Export active database configuration into config/sync/
+./bin/phrame op:run config.export --scopes=config.export
+
+# Inspect differences between active configuration and config/sync/
+./bin/phrame op:run config.diff --scopes=config.read
+
+# Preview an import from config/sync/ without mutating state
+./bin/phrame op:run config.import --dry-run --scopes=config.import
+
+# Atomically apply configuration from config/sync/ (auto-creates a rollback snapshot)
+./bin/phrame op:run config.import --scopes=config.import
+```
+
+Add `--json` to any command for structured JSON output, or `--actor-id=<admin-user-id>` to run as a specific database user with their assigned RBAC roles.
+
+---
+
+## Environment Variables
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `PHRAME_DSN` | `sqlite:<project-root>/var/phrame.sqlite` | Database DSN (`sqlite:...`, `pgsql://...`, `mysql://...`, `memory://`) |
+| `PHRAME_CONFIG_SYNC_DIR` | `<project-root>/config/sync` | Canonical JSON configuration sync directory |
+| `PHRAME_DEBUG` | `0` | Enable detailed error diagnostics (`1`/`true` in local dev only; keep `0` in production) |
+| `PHRAME_MCP_TOKEN` | *(unset)* | Scoped AI Agent Token used by `bin/phrame-mcp` when `--token` is not passed |
+| `PHRAME_MCP_AUDIT_DEFAULT_LIMIT` | `100` | Default entry limit returned by MCP audit resources |
+| `PHRAME_HTTP_PORT` | `8080` | Host port bound by `nginx` in `compose.yaml` |
+| `PHRAME_DB_NAME` | `phrame` | Local Docker dev database name for Postgres/MariaDB overlays |
+| `PHRAME_DB_USER` | `phrame` | Local Docker dev database user for Postgres/MariaDB overlays |
+| `PHRAME_DB_PASSWORD` | `phrame_dev` | Local Docker dev database password for Postgres/MariaDB overlays |
+
+Process environment variables always take precedence over values in `.env`.
+
+---
+
+## Production Deployment Checklist
+
+- **Web root isolation**: Point your web server document root strictly to `public/` (never expose the project root, `.env`, `var/`, `vendor/`, or `config/`). Deny dotfiles (`location ~ /\. { deny all; }`).
+- **Disable debug diagnostics**: Keep `PHRAME_DEBUG=0` in production so internal 500 errors return safe RFC 9457 Problem Details without stack traces.
+- **Multi-worker database**: Use PostgreSQL (`pgsql://...`) or MySQL/MariaDB (`mysql://...`) via `PHRAME_DSN` for concurrent multi-worker deployments instead of local SQLite.
+- **Authorization header forwarding**: Under Nginx + PHP-FPM, forward the `Authorization` header cleanly with `fastcgi_param HTTP_AUTHORIZATION $http_authorization if_not_empty;` so public endpoints remain accessible and Bearer Agent Tokens authenticate properly.
+- **Least-privilege tokens & secret hygiene**: Issue narrowly scoped AI Agent Tokens per client, rotate/revoke unused tokens, and never commit `.env`, SQLite files (`var/*.sqlite`), or real credentials to version control.
+
+---
+
+## Verification & Quality Checks
+
+Run the full local verification suite (PHP syntax lint across `src/`, `tests/`, `public/`, `bin/`, PHPStan level max, PER-CS check, PHPUnit) plus `bin/dev` syntax validation:
+
+```bash
+bash -n bin/dev && composer check
+```
 
 ## License
 
