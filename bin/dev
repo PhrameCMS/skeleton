@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
+
+DB_BACKEND="sqlite"
+DRY_RUN=0
+COMPOSE_ARGS=()
+
+usage() {
+    cat <<'EOF'
+Usage: ./bin/dev [--db-backend=sqlite|postgres|mariadb] [--dry-run|--print-cmd] <docker-compose-subcommand> [args...]
+
+Local development helper wrapping Docker Compose with selectable database backend overlays.
+
+Options:
+  --db-backend=BACKEND  Database backend overlay: sqlite (default), postgres, or mariadb
+  --dry-run, --print-cmd
+                        Print the resolved docker compose command without executing it
+  -h, --help            Show this help message
+
+Examples:
+  ./bin/dev up -d
+  ./bin/dev up --db-backend=postgres -d
+  ./bin/dev up --db-backend=mariadb -d
+  ./bin/dev exec php ./bin/phrame site:install --issue-agent-token
+  ./bin/dev down --db-backend=postgres
+EOF
+}
+
+passthrough=0
+while (($# > 0)); do
+    arg="$1"
+    shift
+
+    if ((passthrough == 1)); then
+        COMPOSE_ARGS+=("$arg")
+        continue
+    fi
+
+    case "$arg" in
+        --db-backend=*)
+            DB_BACKEND="${arg#--db-backend=}"
+            ;;
+        --db-backend)
+            if (($# == 0)); then
+                echo "Error: --db-backend requires a value (sqlite, postgres, or mariadb)." >&2
+                usage >&2
+                exit 2
+            fi
+            DB_BACKEND="$1"
+            shift
+            ;;
+        --dry-run|--print-cmd)
+            DRY_RUN=1
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        --)
+            passthrough=1
+            ;;
+        exec|run)
+            COMPOSE_ARGS+=("$arg")
+            passthrough=1
+            ;;
+        *)
+            COMPOSE_ARGS+=("$arg")
+            ;;
+    esac
+done
+
+case "$DB_BACKEND" in
+    sqlite)
+        COMPOSE_FILES=(-f compose.yaml)
+        ;;
+    postgres)
+        COMPOSE_FILES=(-f compose.yaml -f docker/compose.postgres.yaml)
+        ;;
+    mariadb)
+        COMPOSE_FILES=(-f compose.yaml -f docker/compose.mariadb.yaml)
+        ;;
+    *)
+        echo "Error: Unsupported --db-backend value '${DB_BACKEND}'. Expected one of: sqlite, postgres, mariadb." >&2
+        usage >&2
+        exit 2
+        ;;
+esac
+
+if ((${#COMPOSE_ARGS[@]} == 0)); then
+    echo "Error: Missing docker compose subcommand (e.g. up, down, logs, exec, ps)." >&2
+    usage >&2
+    exit 2
+fi
+
+CMD=(docker compose "${COMPOSE_FILES[@]}" "${COMPOSE_ARGS[@]}")
+
+if ((DRY_RUN == 1)); then
+    printf '%s\n' "${CMD[*]}"
+    exit 0
+fi
+
+cd "$PROJECT_ROOT"
+exec "${CMD[@]}"

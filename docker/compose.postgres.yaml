@@ -1,0 +1,26 @@
+# Local development PostgreSQL overlay for compose.yaml.
+# Usage: ./bin/dev up --db-backend=postgres -d
+services:
+  php:
+    environment:
+      PHRAME_DSN: "pgsql://${PHRAME_DB_USER:-phrame}:${PHRAME_DB_PASSWORD:-phrame_dev}@postgres:5432/${PHRAME_DB_NAME:-phrame}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: ${PHRAME_DB_NAME:-phrame}
+      POSTGRES_USER: ${PHRAME_DB_USER:-phrame}
+      POSTGRES_PASSWORD: ${PHRAME_DB_PASSWORD:-phrame_dev}
+    volumes:
+      - phrame_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  phrame_postgres_data:

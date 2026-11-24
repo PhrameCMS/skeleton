@@ -1,0 +1,27 @@
+# Local development MariaDB overlay for compose.yaml.
+# Usage: ./bin/dev up --db-backend=mariadb -d
+services:
+  php:
+    environment:
+      PHRAME_DSN: "mysql://${PHRAME_DB_USER:-phrame}:${PHRAME_DB_PASSWORD:-phrame_dev}@mariadb:3306/${PHRAME_DB_NAME:-phrame}"
+    depends_on:
+      mariadb:
+        condition: service_healthy
+
+  mariadb:
+    image: mariadb:11.8
+    environment:
+      MARIADB_DATABASE: ${PHRAME_DB_NAME:-phrame}
+      MARIADB_USER: ${PHRAME_DB_USER:-phrame}
+      MARIADB_PASSWORD: ${PHRAME_DB_PASSWORD:-phrame_dev}
+      MARIADB_RANDOM_ROOT_PASSWORD: "1"
+    volumes:
+      - phrame_mariadb_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+volumes:
+  phrame_mariadb_data:
