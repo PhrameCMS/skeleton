@@ -1,0 +1,145 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App;
+
+use PhrameCms\Api\ApiModule;
+use PhrameCms\Cli\CliModule;
+use PhrameCms\Config\ConfigModule;
+use PhrameCms\Config\Contract\ConfigStorageInterface;
+use PhrameCms\Config\Contract\SnapshotStoreInterface;
+use PhrameCms\Config\Storage\DatabaseConfigStorage;
+use PhrameCms\Config\Storage\DatabaseSnapshotStore;
+use PhrameCms\Config\Storage\FileConfigStorage;
+use PhrameCms\Core\Clock\SystemClock;
+use PhrameCms\Core\Contract\ModuleInterface;
+use PhrameCms\Core\Kernel;
+use PhrameCms\Database\Contract\ConnectionInterface;
+use PhrameCms\Database\DatabaseModule;
+use PhrameCms\Entity\EntityModule;
+use PhrameCms\Mcp\McpModule;
+use PhrameCms\Routing\RoutingModule;
+use PhrameCms\User\UserModule;
+use Psr\Clock\ClockInterface;
+use Psr\Container\ContainerInterface;
+use RuntimeException;
+
+/**
+ * Environment-driven Kernel factory for PhrameCMS skeleton applications.
+ */
+final class AppBootstrap
+{
+    /**
+     * Boots the PhrameCMS Kernel with all 8 official modules plus any project-specific modules.
+     *
+     * @param list<ModuleInterface> $extraModules
+     */
+    public static function boot(AppConfig $config, array $extraModules = []): Kernel
+    {
+        self::ensureSqliteParentDirectory($config->dsn);
+
+        $modules = [
+            new DatabaseModule($config->dsn),
+            new ConfigModule(
+                storage: static fn(ContainerInterface $container): ConfigStorageInterface => new DatabaseConfigStorage(
+                    connection: self::resolveConnection($container),
+                    clock: self::resolveClock($container),
+                ),
+                snapshotStore: static fn(ContainerInterface $container): SnapshotStoreInterface => new DatabaseSnapshotStore(
+                    connection: self::resolveConnection($container),
+                    clock: self::resolveClock($container),
+                ),
+                syncStorage: new FileConfigStorage($config->configSyncDir),
+            ),
+            new RoutingModule(debug: $config->debug),
+            new UserModule(),
+            new EntityModule(),
+            new ApiModule(),
+            new McpModule(auditDefaultLimit: $config->mcpAuditDefaultLimit),
+            new CliModule(),
+            ...$extraModules,
+        ];
+
+        $kernel = new Kernel($modules);
+        $kernel->boot();
+
+        return $kernel;
+    }
+
+    private static function ensureSqliteParentDirectory(string $dsn): void
+    {
+        $path = self::extractSqliteFilePath($dsn);
+        if ($path === null) {
+            return;
+        }
+
+        $directory = dirname($path);
+        if ($directory === '' || $directory === '.' || is_dir($directory)) {
+            return;
+        }
+
+        if (!mkdir($directory, 0o775, true) && !is_dir($directory)) {
+            throw new RuntimeException(sprintf('Failed to create SQLite database directory "%s".', $directory));
+        }
+    }
+
+    private static function extractSqliteFilePath(string $dsn): ?string
+    {
+        if (preg_match('/^(?:pdo[-_])?sqlite3?:(.*)$/i', trim($dsn), $matches) !== 1) {
+            return null;
+        }
+
+        $rawPath = $matches[1];
+        $queryPos = strpos($rawPath, '?');
+        if ($queryPos !== false) {
+            $rawPath = substr($rawPath, 0, $queryPos);
+        }
+
+        if (str_starts_with($rawPath, '///')) {
+            $rawPath = substr($rawPath, 3);
+        } elseif (str_starts_with($rawPath, '//localhost/')) {
+            $rawPath = substr($rawPath, 12);
+        }
+
+        if ($rawPath === '' || $rawPath === ':memory:') {
+            return null;
+        }
+
+        return $rawPath;
+    }
+
+    private static function resolveConnection(ContainerInterface $container): ConnectionInterface
+    {
+        $connection = $container->get(ConnectionInterface::class);
+        if (!$connection instanceof ConnectionInterface) {
+            throw new RuntimeException(sprintf(
+                'Service "%s" must implement %s, got %s.',
+                ConnectionInterface::class,
+                ConnectionInterface::class,
+                get_debug_type($connection),
+            ));
+        }
+
+        return $connection;
+    }
+
+    private static function resolveClock(ContainerInterface $container): ClockInterface
+    {
+        if (!$container->has(ClockInterface::class)) {
+            return new SystemClock();
+        }
+
+        $clock = $container->get(ClockInterface::class);
+        if (!$clock instanceof ClockInterface) {
+            throw new RuntimeException(sprintf(
+                'Service "%s" must implement %s, got %s.',
+                ClockInterface::class,
+                ClockInterface::class,
+                get_debug_type($clock),
+            ));
+        }
+
+        return $clock;
+    }
+}

@@ -1,0 +1,7 @@
+/vendor
+/var
+.env
+.env.local
+.phpunit.cache
+.php-cs-fixer.cache
+composer.lock
