@@ -7,7 +7,7 @@ Requires the [`phramecms/cms`](https://git.itsup.dk/PhrameCMS/cms) metapackage (
 - `public/index.php` — PSR-7/PSR-15 HTTP SAPI entrypoint (Headless REST API, OpenAPI 3.1, Streamable HTTP MCP)
 - `bin/phrame` — Structured CLI binary (`site:install`, `modules:list`, `op:list`, `op:describe`, `op:run`, `--json`)
 - `bin/phrame-mcp` — Deny-by-default authenticated Stdio MCP server for local AI agents
-- `bin/dev` — Local Docker Compose helper (`nginx` + `php:8.5-fpm-alpine`) with selectable database backend overlays
+- `bin/dev` & `docker-dev/` — Optional local-development-only Docker Compose setup (`nginx` + `php:8.5-fpm-alpine`) with selectable database backend overlays (safe to delete if unused)
 - `config/sync/` — Git-tracked canonical JSON configuration sync directory
 
 ---
@@ -19,7 +19,9 @@ Requires the [`phramecms/cms`](https://git.itsup.dk/PhrameCMS/cms) metapackage (
 
 ---
 
-## Quickstart — Docker (`nginx` + `php-fpm`, Recommended for Local Dev)
+## Quickstart — Local Dev Docker (`docker-dev/`, Optional)
+
+> Everything Docker-related lives inside [`docker-dev/`](docker-dev/README.md) and is strictly for **local development** — PhrameCMS does not dictate your hosting stack, and you can delete `docker-dev/` (`rm -rf docker-dev`) if you prefer native PHP or another runtime.
 
 ### 1. Start the local stack
 
@@ -28,21 +30,21 @@ By default, PhrameCMS runs **only 2 containers** (`nginx` + `php`) backed by SQL
 ```bash
 ./bin/dev up -d
 # Equivalent raw command:
-docker compose up -d
+docker compose -f docker-dev/compose.yaml up -d
 ```
 
-To develop against **PostgreSQL** or **MariaDB** instead, pass `--db-backend=postgres` or `--db-backend=mariadb` (which composes the matching overlay file from `docker/`):
+To develop against **PostgreSQL** or **MariaDB** instead, pass `--db-backend=postgres` or `--db-backend=mariadb` (which composes the matching overlay file from `docker-dev/`):
 
 ```bash
 # PostgreSQL 17
 ./bin/dev up --db-backend=postgres -d
 # Equivalent raw command:
-docker compose -f compose.yaml -f docker/compose.postgres.yaml up -d
+docker compose -f docker-dev/compose.yaml -f docker-dev/compose.postgres.yaml up -d
 
 # MariaDB 11.8
 ./bin/dev up --db-backend=mariadb -d
 # Equivalent raw command:
-docker compose -f compose.yaml -f docker/compose.mariadb.yaml up -d
+docker compose -f docker-dev/compose.yaml -f docker-dev/compose.mariadb.yaml up -d
 ```
 
 Install Composer dependencies inside the PHP container if `vendor/` is not yet present:
@@ -206,7 +208,7 @@ Add `--json` to any command for structured JSON output, or `--actor-id=<admin-us
 | `PHRAME_DEBUG` | `0` | Enable detailed error diagnostics (`1`/`true` in local dev only; keep `0` in production) |
 | `PHRAME_MCP_TOKEN` | *(unset)* | Scoped AI Agent Token used by `bin/phrame-mcp` when `--token` is not passed |
 | `PHRAME_MCP_AUDIT_DEFAULT_LIMIT` | `100` | Default entry limit returned by MCP audit resources |
-| `PHRAME_HTTP_PORT` | `8080` | Host port bound by `nginx` in `compose.yaml` |
+| `PHRAME_HTTP_PORT` | `8080` | Host port bound by `nginx` in `docker-dev/compose.yaml` |
 | `PHRAME_DB_NAME` | `phrame` | Local Docker dev database name for Postgres/MariaDB overlays |
 | `PHRAME_DB_USER` | `phrame` | Local Docker dev database user for Postgres/MariaDB overlays |
 | `PHRAME_DB_PASSWORD` | `phrame_dev` | Local Docker dev database password for Postgres/MariaDB overlays |

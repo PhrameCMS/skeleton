@@ -13,9 +13,44 @@ final class DevEnvironmentTest extends TestCase
 {
     private string $projectRoot;
 
+    /** @var list<string> */
+    private array $tempDirs = [];
+
     protected function setUp(): void
     {
         $this->projectRoot = dirname(__DIR__);
+    }
+
+    protected function tearDown(): void
+    {
+        foreach ($this->tempDirs as $dir) {
+            $this->removeDirectory($dir);
+        }
+        $this->tempDirs = [];
+    }
+
+    public function testDockerFilesAreContainedUnderDockerDevAndNotInProjectRoot(): void
+    {
+        self::assertFileDoesNotExist($this->projectRoot . '/compose.yaml');
+        self::assertFileDoesNotExist($this->projectRoot . '/.dockerignore');
+        self::assertDirectoryDoesNotExist($this->projectRoot . '/docker');
+
+        self::assertDirectoryExists($this->projectRoot . '/docker-dev');
+        self::assertFileExists($this->projectRoot . '/docker-dev/README.md');
+        self::assertFileExists($this->projectRoot . '/docker-dev/compose.yaml');
+        self::assertFileExists($this->projectRoot . '/docker-dev/compose.postgres.yaml');
+        self::assertFileExists($this->projectRoot . '/docker-dev/compose.mariadb.yaml');
+        self::assertFileExists($this->projectRoot . '/docker-dev/php/Dockerfile');
+        self::assertFileExists($this->projectRoot . '/docker-dev/php/.dockerignore');
+        self::assertFileExists($this->projectRoot . '/docker-dev/nginx/default.conf');
+
+        $readme = file_get_contents($this->projectRoot . '/docker-dev/README.md');
+        self::assertIsString($readme);
+        self::assertStringContainsString('Local development only', $readme);
+
+        $envExample = file_get_contents($this->projectRoot . '/.env.example');
+        self::assertIsString($envExample);
+        self::assertStringContainsString('PHRAME_HTTP_PORT=8080', $envExample);
     }
 
     public function testBinDevIsExecutableAndPassesBashSyntaxCheck(): void
@@ -40,27 +75,27 @@ final class DevEnvironmentTest extends TestCase
     {
         yield 'default sqlite with --dry-run' => [
             ['--dry-run', 'up', '-d'],
-            'docker compose -f compose.yaml up -d',
+            'docker compose -f docker-dev/compose.yaml up -d',
         ];
         yield 'explicit sqlite with --print-cmd' => [
             ['up', '--db-backend=sqlite', '-d', '--print-cmd'],
-            'docker compose -f compose.yaml up -d',
+            'docker compose -f docker-dev/compose.yaml up -d',
         ];
         yield 'postgres equals syntax' => [
             ['up', '--db-backend=postgres', '-d', '--dry-run'],
-            'docker compose -f compose.yaml -f docker/compose.postgres.yaml up -d',
+            'docker compose -f docker-dev/compose.yaml -f docker-dev/compose.postgres.yaml up -d',
         ];
         yield 'postgres space syntax' => [
             ['--db-backend', 'postgres', '--print-cmd', 'down'],
-            'docker compose -f compose.yaml -f docker/compose.postgres.yaml down',
+            'docker compose -f docker-dev/compose.yaml -f docker-dev/compose.postgres.yaml down',
         ];
         yield 'mariadb overlay' => [
             ['up', '--db-backend=mariadb', '-d', '--dry-run'],
-            'docker compose -f compose.yaml -f docker/compose.mariadb.yaml up -d',
+            'docker compose -f docker-dev/compose.yaml -f docker-dev/compose.mariadb.yaml up -d',
         ];
         yield 'exec preserves inner --dry-run flag' => [
             ['--dry-run', '--db-backend=postgres', 'exec', 'php', './bin/phrame', 'op:run', 'config.import', '--dry-run'],
-            'docker compose -f compose.yaml -f docker/compose.postgres.yaml exec php ./bin/phrame op:run config.import --dry-run',
+            'docker compose -f docker-dev/compose.yaml -f docker-dev/compose.postgres.yaml exec php ./bin/phrame op:run config.import --dry-run',
         ];
     }
 
@@ -68,14 +103,31 @@ final class DevEnvironmentTest extends TestCase
      * @param list<string> $args
      */
     #[DataProvider('validBinDevProvider')]
-    public function testBinDevDryRunPrintsExpectedDockerComposeCommand(array $args, string $expectedCommand): void
+    public function testBinDevDryRunPrintsExpectedDockerComposeCommandWithoutDotEnv(array $args, string $expectedCommand): void
     {
-        $process = new Process([$this->projectRoot . '/bin/dev', ...$args], $this->projectRoot);
+        $sandbox = $this->createBinDevSandbox(withDotEnv: false);
+
+        $process = new Process([$sandbox . '/bin/dev', ...$args], $sandbox);
         $process->run();
 
         self::assertSame(0, $process->getExitCode(), $process->getErrorOutput());
         self::assertSame('', $process->getErrorOutput());
         self::assertSame($expectedCommand, trim($process->getOutput()));
+    }
+
+    public function testBinDevDryRunIncludesRootEnvFileWhenPresent(): void
+    {
+        $sandbox = $this->createBinDevSandbox(withDotEnv: true);
+
+        $process = new Process([$sandbox . '/bin/dev', '--dry-run', '--db-backend=postgres', 'up', '-d'], $sandbox);
+        $process->run();
+
+        self::assertSame(0, $process->getExitCode(), $process->getErrorOutput());
+        self::assertSame('', $process->getErrorOutput());
+        self::assertSame(
+            'docker compose --env-file .env -f docker-dev/compose.yaml -f docker-dev/compose.postgres.yaml up -d',
+            trim($process->getOutput()),
+        );
     }
 
     /**
@@ -118,9 +170,9 @@ final class DevEnvironmentTest extends TestCase
     public function testComposeFilesHaveValidYamlAndNoProfilesKeyword(): void
     {
         $files = [
-            'compose.yaml',
-            'docker/compose.postgres.yaml',
-            'docker/compose.mariadb.yaml',
+            'docker-dev/compose.yaml',
+            'docker-dev/compose.postgres.yaml',
+            'docker-dev/compose.mariadb.yaml',
         ];
 
         $parsed = [];
@@ -139,15 +191,26 @@ final class DevEnvironmentTest extends TestCase
             $parsed[$relativePath] = $data;
         }
 
-        // Default compose.yaml MUST contain only php and nginx (zero DB containers).
-        $defaultServices = $parsed['compose.yaml']['services'];
+        // Default docker-dev/compose.yaml MUST contain only php and nginx (zero DB containers) with docker-dev-relative paths.
+        $defaultServices = $parsed['docker-dev/compose.yaml']['services'];
         self::assertIsArray($defaultServices);
         $defaultServiceNames = array_keys($defaultServices);
         sort($defaultServiceNames);
         self::assertSame(['nginx', 'php'], $defaultServiceNames);
 
+        self::assertIsArray($defaultServices['php'] ?? null);
+        self::assertIsArray($defaultServices['php']['build'] ?? null);
+        self::assertSame('./php', $defaultServices['php']['build']['context'] ?? null);
+        self::assertSame(['..:/app'], $defaultServices['php']['volumes'] ?? null);
+
+        self::assertIsArray($defaultServices['nginx'] ?? null);
+        self::assertSame(
+            ['..:/app:ro', './nginx/default.conf:/etc/nginx/conf.d/default.conf:ro'],
+            $defaultServices['nginx']['volumes'] ?? null,
+        );
+
         // Postgres overlay MUST define postgres service with healthcheck and wire php depends_on + PHRAME_DSN.
-        $postgresServices = $parsed['docker/compose.postgres.yaml']['services'];
+        $postgresServices = $parsed['docker-dev/compose.postgres.yaml']['services'];
         self::assertIsArray($postgresServices);
         self::assertArrayHasKey('postgres', $postgresServices);
         self::assertArrayHasKey('php', $postgresServices);
@@ -162,7 +225,7 @@ final class DevEnvironmentTest extends TestCase
         self::assertStringStartsWith('pgsql://', $postgresServices['php']['environment']['PHRAME_DSN']);
 
         // MariaDB overlay MUST define mariadb service with healthcheck and wire php depends_on + PHRAME_DSN.
-        $mariadbServices = $parsed['docker/compose.mariadb.yaml']['services'];
+        $mariadbServices = $parsed['docker-dev/compose.mariadb.yaml']['services'];
         self::assertIsArray($mariadbServices);
         self::assertArrayHasKey('mariadb', $mariadbServices);
         self::assertArrayHasKey('php', $mariadbServices);
@@ -179,7 +242,7 @@ final class DevEnvironmentTest extends TestCase
 
     public function testNginxAndDockerfileMeetSecurityAndExtensionContracts(): void
     {
-        $nginxConf = file_get_contents($this->projectRoot . '/docker/nginx/default.conf');
+        $nginxConf = file_get_contents($this->projectRoot . '/docker-dev/nginx/default.conf');
         self::assertIsString($nginxConf);
         self::assertStringContainsString('root /app/public;', $nginxConf);
         self::assertStringContainsString('try_files $uri /index.php$is_args$args;', $nginxConf);
@@ -188,7 +251,7 @@ final class DevEnvironmentTest extends TestCase
         self::assertStringContainsString('location ~ /\. {', $nginxConf);
         self::assertStringContainsString('deny all;', $nginxConf);
 
-        $dockerfile = file_get_contents($this->projectRoot . '/docker/php/Dockerfile');
+        $dockerfile = file_get_contents($this->projectRoot . '/docker-dev/php/Dockerfile');
         self::assertIsString($dockerfile);
         self::assertStringContainsString('FROM php:8.5-fpm-alpine', $dockerfile);
         self::assertStringContainsString('pdo_sqlite', $dockerfile);
@@ -206,9 +269,9 @@ final class DevEnvironmentTest extends TestCase
         }
 
         foreach ([
-            ['docker', 'compose', '-f', 'compose.yaml', 'config', '-q'],
-            ['docker', 'compose', '-f', 'compose.yaml', '-f', 'docker/compose.postgres.yaml', 'config', '-q'],
-            ['docker', 'compose', '-f', 'compose.yaml', '-f', 'docker/compose.mariadb.yaml', 'config', '-q'],
+            ['docker', 'compose', '-f', 'docker-dev/compose.yaml', 'config', '-q'],
+            ['docker', 'compose', '-f', 'docker-dev/compose.yaml', '-f', 'docker-dev/compose.postgres.yaml', 'config', '-q'],
+            ['docker', 'compose', '-f', 'docker-dev/compose.yaml', '-f', 'docker-dev/compose.mariadb.yaml', 'config', '-q'],
         ] as $command) {
             $process = new Process($command, $this->projectRoot);
             $process->run();
@@ -218,5 +281,48 @@ final class DevEnvironmentTest extends TestCase
                 sprintf('Command "%s" failed: %s', implode(' ', $command), $process->getErrorOutput()),
             );
         }
+    }
+
+    private function createBinDevSandbox(bool $withDotEnv): string
+    {
+        $sandbox = sys_get_temp_dir() . '/phrame-dev-test-' . bin2hex(random_bytes(8));
+        self::assertTrue(mkdir($sandbox . '/bin', 0o755, true));
+        $this->tempDirs[] = $sandbox;
+
+        $target = $sandbox . '/bin/dev';
+        self::assertTrue(copy($this->projectRoot . '/bin/dev', $target));
+        self::assertTrue(chmod($target, 0o755));
+
+        if ($withDotEnv) {
+            self::assertNotFalse(file_put_contents($sandbox . '/.env', "PHRAME_HTTP_PORT=8081\n"));
+        }
+
+        return $sandbox;
+    }
+
+    private function removeDirectory(string $dir): void
+    {
+        if (!is_dir($dir)) {
+            return;
+        }
+
+        $entries = scandir($dir);
+        if (!is_array($entries)) {
+            return;
+        }
+
+        foreach ($entries as $entry) {
+            if ($entry === '.' || $entry === '..') {
+                continue;
+            }
+            $path = $dir . '/' . $entry;
+            if (is_dir($path)) {
+                $this->removeDirectory($path);
+            } else {
+                unlink($path);
+            }
+        }
+
+        rmdir($dir);
     }
 }

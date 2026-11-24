@@ -1,4 +1,4 @@
-# Local development MariaDB overlay for compose.yaml.
+# Local-development-only MariaDB overlay for docker-dev/compose.yaml.
 # Usage: ./bin/dev up --db-backend=mariadb -d
 services:
   php:

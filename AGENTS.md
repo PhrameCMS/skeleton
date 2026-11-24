@@ -9,6 +9,7 @@ It requires `phramecms/cms` (the pure metapackage bundling `core` + all 8 offici
 - `public/index.php` — PSR-7 HTTP SAPI entrypoint (`nyholm/psr7-server` -> `HttpKernel` -> `ResponseEmitter`)
 - `bin/phrame` — CLI executable (`CliApplication`)
 - `bin/phrame-mcp` — Authenticated Stdio MCP server (`TokenAuthenticatorInterface` -> `StdioTransport`)
+- `bin/dev` & `docker-dev/` — Optional local-development-only Docker Compose helper (`nginx` + `php-fpm` + SQLite default, with Postgres/MariaDB overlays; safe to remove)
 - `config/sync/` — canonical Git-tracked configuration sync directory
 
 ## Strict Boundaries (Non-Goals)

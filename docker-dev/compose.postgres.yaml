@@ -1,4 +1,4 @@
-# Local development PostgreSQL overlay for compose.yaml.
+# Local-development-only PostgreSQL overlay for docker-dev/compose.yaml.
 # Usage: ./bin/dev up --db-backend=postgres -d
 services:
   php:

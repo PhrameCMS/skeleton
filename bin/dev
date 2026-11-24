@@ -74,13 +74,13 @@ done
 
 case "$DB_BACKEND" in
     sqlite)
-        COMPOSE_FILES=(-f compose.yaml)
+        COMPOSE_FILES=(-f docker-dev/compose.yaml)
         ;;
     postgres)
-        COMPOSE_FILES=(-f compose.yaml -f docker/compose.postgres.yaml)
+        COMPOSE_FILES=(-f docker-dev/compose.yaml -f docker-dev/compose.postgres.yaml)
         ;;
     mariadb)
-        COMPOSE_FILES=(-f compose.yaml -f docker/compose.mariadb.yaml)
+        COMPOSE_FILES=(-f docker-dev/compose.yaml -f docker-dev/compose.mariadb.yaml)
         ;;
     *)
         echo "Error: Unsupported --db-backend value '${DB_BACKEND}'. Expected one of: sqlite, postgres, mariadb." >&2
@@ -95,7 +95,11 @@ if ((${#COMPOSE_ARGS[@]} == 0)); then
     exit 2
 fi
 
-CMD=(docker compose "${COMPOSE_FILES[@]}" "${COMPOSE_ARGS[@]}")
+CMD=(docker compose)
+if [[ -f "${PROJECT_ROOT}/.env" ]]; then
+    CMD+=(--env-file .env)
+fi
+CMD+=("${COMPOSE_FILES[@]}" "${COMPOSE_ARGS[@]}")
 
 if ((DRY_RUN == 1)); then
     printf '%s\n' "${CMD[*]}"
