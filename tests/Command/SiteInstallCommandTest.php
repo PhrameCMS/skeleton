@@ -1,0 +1,495 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Tests\Command;
+
+use App\AppBootstrap;
+use App\AppConfig;
+use App\Command\SiteInstallCommand;
+use PhrameCms\Cli\CliApplication;
+use PhrameCms\Cli\ExitCode;
+use PhrameCms\Cli\Input\CliInput;
+use PhrameCms\Cli\Output\CliOutputInterface;
+use PhrameCms\Config\Storage\InMemoryConfigStorage;
+use PhrameCms\Config\Storage\InMemorySnapshotStore;
+use PhrameCms\Core\Clock\SystemClock;
+use PhrameCms\Database\Contract\ConnectionInterface;
+use PhrameCms\Entity\Storage\EntitySchemaInstaller;
+use PhrameCms\User\Contract\RoleRepositoryInterface;
+use PhrameCms\User\Contract\TokenAuthenticatorInterface;
+use PhrameCms\User\Contract\UserRepositoryInterface;
+use PhrameCms\User\Model\User;
+use PhrameCms\User\Repository\DatabaseUserRepository;
+use PhrameCms\User\Schema\UserSchemaInstaller;
+use PhrameCms\User\Security\AgentTokenManager;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\TestCase;
+use RecursiveDirectoryIterator;
+use RecursiveIteratorIterator;
+use SplFileInfo;
+
+final class SiteInstallCommandTest extends TestCase
+{
+    private const array EXPECTED_TABLES = [
+        'phrame_config',
+        'phrame_config_snapshots',
+        'phrame_users',
+        'phrame_roles',
+        'phrame_user_roles',
+        'phrame_agent_tokens',
+        'phrame_audit_log',
+        'phrame_entities',
+        'phrame_entity_revisions',
+    ];
+
+    private string $tempDir;
+
+    protected function setUp(): void
+    {
+        $this->tempDir = sys_get_temp_dir() . '/phrame-skeleton-install-' . bin2hex(random_bytes(8));
+        mkdir($this->tempDir, 0o775, true);
+    }
+
+    protected function tearDown(): void
+    {
+        if (!is_dir($this->tempDir)) {
+            return;
+        }
+
+        $iterator = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator($this->tempDir, RecursiveDirectoryIterator::SKIP_DOTS),
+            RecursiveIteratorIterator::CHILD_FIRST,
+        );
+
+        foreach ($iterator as $item) {
+            if ($item instanceof SplFileInfo) {
+                if ($item->isDir()) {
+                    rmdir($item->getPathname());
+                } else {
+                    unlink($item->getPathname());
+                }
+            }
+        }
+
+        rmdir($this->tempDir);
+    }
+
+    public function testFreshInstallOnMemoryCreatesSchemasAdminRoleAndGeneratedPassword(): void
+    {
+        $kernel = AppBootstrap::boot(new AppConfig(
+            projectRoot: $this->tempDir,
+            dsn: 'memory://',
+            configSyncDir: $this->tempDir . '/config/sync',
+        ));
+        $container = $kernel->container();
+        $cli = $container->get(CliApplication::class);
+        self::assertInstanceOf(CliApplication::class, $cli);
+
+        [$exitCode, $stdout, $stderr] = $this->runCli($cli, ['bin/phrame', 'site:install', '--json']);
+
+        self::assertSame(ExitCode::Ok, $exitCode);
+        self::assertSame('', $stderr);
+
+        $payload = $this->decodeJson($stdout);
+        self::assertTrue($payload['ok']);
+        self::assertSame(self::EXPECTED_TABLES, $payload['schemas_installed']);
+        self::assertTrue($payload['admin_created']);
+        self::assertIsArray($payload['admin_user']);
+        self::assertSame('admin', $payload['admin_user']['username']);
+        self::assertSame('admin@example.com', $payload['admin_user']['email']);
+        self::assertIsString($payload['generated_password']);
+        self::assertGreaterThanOrEqual(24, strlen($payload['generated_password']));
+        self::assertArrayNotHasKey('agent_token', $payload);
+
+        $connection = $container->get(ConnectionInterface::class);
+        self::assertInstanceOf(ConnectionInterface::class, $connection);
+        $schema = $connection->schema();
+        foreach (self::EXPECTED_TABLES as $table) {
+            self::assertTrue($schema->hasTable($table), sprintf('Expected table "%s" to exist.', $table));
+        }
+
+        $roles = $container->get(RoleRepositoryInterface::class);
+        self::assertInstanceOf(RoleRepositoryInterface::class, $roles);
+        $adminRole = $roles->findByName('admin');
+        self::assertNotNull($adminRole);
+        self::assertSame(['*'], $adminRole->permissions);
+
+        $users = $container->get(UserRepositoryInterface::class);
+        self::assertInstanceOf(DatabaseUserRepository::class, $users);
+        $adminUser = $users->findByUsername('admin');
+        self::assertNotNull($adminUser);
+        self::assertContains($adminRole->id, $adminUser->roleIds);
+        self::assertTrue($users->verifyPassword($adminUser, $payload['generated_password']));
+    }
+
+    public function testFreshInstallOnSqliteWhenExtensionLoaded(): void
+    {
+        if (!extension_loaded('pdo_sqlite')) {
+            self::markTestSkipped('ext-pdo_sqlite is not loaded in this PHP environment.');
+        }
+
+        $dbPath = $this->tempDir . '/var/phrame.sqlite';
+        $kernel = AppBootstrap::boot(new AppConfig(
+            projectRoot: $this->tempDir,
+            dsn: 'sqlite:' . $dbPath,
+            configSyncDir: $this->tempDir . '/config/sync',
+        ));
+        $container = $kernel->container();
+        $cli = $container->get(CliApplication::class);
+        self::assertInstanceOf(CliApplication::class, $cli);
+
+        [$exitCode, $stdout, $stderr] = $this->runCli($cli, [
+            'bin/phrame',
+            'site:install',
+            '--admin-user=rootadmin',
+            '--admin-email=root@example.org',
+            '--admin-password=Sup3rSecretPassword!',
+            '--json',
+        ]);
+
+        self::assertSame(ExitCode::Ok, $exitCode);
+        self::assertSame('', $stderr);
+
+        $payload = $this->decodeJson($stdout);
+        self::assertTrue($payload['ok']);
+        self::assertTrue($payload['admin_created']);
+        self::assertArrayNotHasKey('generated_password', $payload);
+        self::assertArrayNotHasKey('agent_token', $payload);
+        self::assertIsArray($payload['admin_user']);
+        self::assertSame('rootadmin', $payload['admin_user']['username']);
+        self::assertSame('root@example.org', $payload['admin_user']['email']);
+
+        $connection = $container->get(ConnectionInterface::class);
+        self::assertInstanceOf(ConnectionInterface::class, $connection);
+        foreach (self::EXPECTED_TABLES as $table) {
+            self::assertTrue($connection->schema()->hasTable($table), sprintf('Expected SQLite table "%s" to exist.', $table));
+        }
+
+        $users = $container->get(UserRepositoryInterface::class);
+        self::assertInstanceOf(DatabaseUserRepository::class, $users);
+        $adminUser = $users->findByUsername('rootadmin');
+        self::assertNotNull($adminUser);
+        self::assertTrue($users->verifyPassword($adminUser, 'Sup3rSecretPassword!'));
+    }
+
+    public function testSecondRunIsIdempotentAndPreservesExistingAdminPassword(): void
+    {
+        $kernel = AppBootstrap::boot(new AppConfig(
+            projectRoot: $this->tempDir,
+            dsn: 'memory://',
+            configSyncDir: $this->tempDir . '/config/sync',
+        ));
+        $container = $kernel->container();
+        $cli = $container->get(CliApplication::class);
+        self::assertInstanceOf(CliApplication::class, $cli);
+
+        [$firstExit, $firstStdout] = $this->runCli($cli, [
+            'bin/phrame',
+            'site:install',
+            '--admin-password=InitialPassword123!',
+            '--json',
+        ]);
+        self::assertSame(ExitCode::Ok, $firstExit);
+        $firstPayload = $this->decodeJson($firstStdout);
+        self::assertTrue($firstPayload['admin_created']);
+
+        $users = $container->get(UserRepositoryInterface::class);
+        self::assertInstanceOf(DatabaseUserRepository::class, $users);
+        $beforeUser = $users->findByUsername('admin');
+        self::assertNotNull($beforeUser);
+        $originalHash = $beforeUser->passwordHash();
+
+        [$secondExit, $secondStdout, $secondStderr] = $this->runCli($cli, [
+            'bin/phrame',
+            'site:install',
+            '--admin-password=AttemptedOverwrite999!',
+            '--json',
+        ]);
+        self::assertSame(ExitCode::Ok, $secondExit);
+        self::assertSame('', $secondStderr);
+
+        $secondPayload = $this->decodeJson($secondStdout);
+        self::assertTrue($secondPayload['ok']);
+        self::assertFalse($secondPayload['admin_created']);
+        self::assertArrayNotHasKey('generated_password', $secondPayload);
+
+        $afterUser = $users->findByUsername('admin');
+        self::assertNotNull($afterUser);
+        self::assertSame($originalHash, $afterUser->passwordHash());
+        self::assertTrue($users->verifyPassword($afterUser, 'InitialPassword123!'));
+        self::assertFalse($users->verifyPassword($afterUser, 'AttemptedOverwrite999!'));
+    }
+
+    public function testReRunAssignsAdminRoleIfExistingUserLacksIt(): void
+    {
+        $kernel = AppBootstrap::boot(new AppConfig(
+            projectRoot: $this->tempDir,
+            dsn: 'memory://',
+            configSyncDir: $this->tempDir . '/config/sync',
+        ));
+        $container = $kernel->container();
+        $users = $container->get(UserRepositoryInterface::class);
+        self::assertInstanceOf(DatabaseUserRepository::class, $users);
+
+        $now = (new SystemClock())->now();
+        $users->save(new User(
+            id: 'usr_existing',
+            username: 'admin',
+            email: 'admin@example.com',
+            active: true,
+            roleIds: [],
+            createdAt: $now,
+            updatedAt: $now,
+            passwordHash: $users->hashPassword('KeepMyPassword!'),
+        ));
+
+        $cli = $container->get(CliApplication::class);
+        self::assertInstanceOf(CliApplication::class, $cli);
+
+        [$exitCode, $stdout] = $this->runCli($cli, ['bin/phrame', 'site:install', '--json']);
+        self::assertSame(ExitCode::Ok, $exitCode);
+
+        $payload = $this->decodeJson($stdout);
+        self::assertFalse($payload['admin_created']);
+        self::assertIsArray($payload['admin_user']);
+        self::assertSame([SiteInstallCommand::ADMIN_ROLE_ID], $payload['admin_user']['roleIds']);
+
+        $reloaded = $users->findByUsername('admin');
+        self::assertNotNull($reloaded);
+        self::assertTrue($users->verifyPassword($reloaded, 'KeepMyPassword!'));
+    }
+
+    public function testIssueAgentTokenWithCustomScopesAuthenticatesCleanly(): void
+    {
+        $kernel = AppBootstrap::boot(new AppConfig(
+            projectRoot: $this->tempDir,
+            dsn: 'memory://',
+            configSyncDir: $this->tempDir . '/config/sync',
+        ));
+        $container = $kernel->container();
+        $cli = $container->get(CliApplication::class);
+        self::assertInstanceOf(CliApplication::class, $cli);
+
+        [$exitCode, $stdout, $stderr] = $this->runCli($cli, [
+            'bin/phrame',
+            'site:install',
+            '--issue-agent-token',
+            '--agent-name=ci-content-bot',
+            '--agent-scopes=schema.read, entity.content.article.create, schema.read',
+            '--json',
+        ]);
+
+        self::assertSame(ExitCode::Ok, $exitCode);
+        self::assertSame('', $stderr);
+
+        $payload = $this->decodeJson($stdout);
+        self::assertIsArray($payload['admin_user']);
+        self::assertIsArray($payload['agent_token']);
+        self::assertSame('ci-content-bot', $payload['agent_token']['name']);
+        self::assertSame(['schema.read', 'entity.content.article.create'], $payload['agent_token']['scopes']);
+        self::assertSame($payload['admin_user']['id'], $payload['agent_token']['on_behalf_of']);
+        self::assertIsString($payload['agent_token']['plaintext_token']);
+        self::assertStringStartsWith(AgentTokenManager::TOKEN_PREFIX, $payload['agent_token']['plaintext_token']);
+
+        $authenticator = $container->get(TokenAuthenticatorInterface::class);
+        self::assertInstanceOf(TokenAuthenticatorInterface::class, $authenticator);
+        $actor = $authenticator->authenticate($payload['agent_token']['plaintext_token']);
+
+        self::assertSame($payload['agent_token']['id'], $actor->id());
+        self::assertSame(['schema.read', 'entity.content.article.create'], $actor->scopes());
+        self::assertSame($payload['admin_user']['id'], $actor->onBehalfOf());
+    }
+
+    public function testHumanReadableOutputDisplaysTableAndOneTimeSecrets(): void
+    {
+        $kernel = AppBootstrap::boot(new AppConfig(
+            projectRoot: $this->tempDir,
+            dsn: 'memory://',
+            configSyncDir: $this->tempDir . '/config/sync',
+        ));
+        $cli = $kernel->container()->get(CliApplication::class);
+        self::assertInstanceOf(CliApplication::class, $cli);
+
+        [$exitCode, $stdout, $stderr] = $this->runCli($cli, [
+            'bin/phrame',
+            'site:install',
+            '--issue-agent-token',
+        ]);
+
+        self::assertSame(ExitCode::Ok, $exitCode);
+        self::assertSame('', $stderr);
+        self::assertStringContainsString('PhrameCMS installation complete.', $stdout);
+        self::assertStringContainsString('Generated password (shown once)', $stdout);
+        self::assertStringContainsString('Agent token (shown once)', $stdout);
+        self::assertStringContainsString(AgentTokenManager::TOKEN_PREFIX, $stdout);
+        self::assertStringContainsString('admin <admin@example.com> (created)', $stdout);
+
+        [$secondExit, $secondStdout] = $this->runCli($cli, ['bin/phrame', 'site:install']);
+        self::assertSame(ExitCode::Ok, $secondExit);
+        self::assertStringContainsString('admin <admin@example.com> (existing)', $secondStdout);
+        self::assertStringNotContainsString('Generated password', $secondStdout);
+        self::assertStringNotContainsString('Agent token (shown once)', $secondStdout);
+    }
+
+    /**
+     * @return iterable<string, array{list<string>}>
+     */
+    public static function invalidInputProvider(): iterable
+    {
+        yield 'invalid email' => [['bin/phrame', 'site:install', '--admin-email=not-an-email']];
+        yield 'empty email' => [['bin/phrame', 'site:install', '--admin-email=   ']];
+        yield 'empty username' => [['bin/phrame', 'site:install', '--admin-user=']];
+        yield 'whitespace username' => [['bin/phrame', 'site:install', '--admin-user=   ']];
+        yield 'empty password' => [['bin/phrame', 'site:install', '--admin-password=']];
+        yield 'empty agent name' => [['bin/phrame', 'site:install', '--agent-name=   ']];
+        yield 'empty scopes' => [['bin/phrame', 'site:install', '--agent-scopes=']];
+        yield 'commas only scopes' => [['bin/phrame', 'site:install', '--issue-agent-token', '--agent-scopes= , , ']];
+    }
+
+    /**
+     * @param list<string> $argv
+     */
+    #[DataProvider('invalidInputProvider')]
+    public function testValidationFailureReturnsExitCodeValidationError(array $argv): void
+    {
+        $kernel = AppBootstrap::boot(new AppConfig(
+            projectRoot: $this->tempDir,
+            dsn: 'memory://',
+            configSyncDir: $this->tempDir . '/config/sync',
+        ));
+        $cli = $kernel->container()->get(CliApplication::class);
+        self::assertInstanceOf(CliApplication::class, $cli);
+
+        [$exitCode, $stdout] = $this->runCli($cli, [...$argv, '--json']);
+
+        self::assertSame(ExitCode::ValidationError, $exitCode);
+        self::assertSame(2, $exitCode->value);
+
+        $payload = $this->decodeJson($stdout);
+        self::assertFalse($payload['ok']);
+        self::assertSame(2, $payload['exitCode']);
+    }
+
+    public function testSkipsDatabaseConfigEnsureSchemaForNonDatabaseStorages(): void
+    {
+        $kernel = AppBootstrap::boot(new AppConfig(
+            projectRoot: $this->tempDir,
+            dsn: 'memory://',
+            configSyncDir: $this->tempDir . '/config/sync',
+        ));
+        $container = $kernel->container();
+
+        $userSchemaInstaller = $container->get(UserSchemaInstaller::class);
+        $entitySchemaInstaller = $container->get(EntitySchemaInstaller::class);
+        $roles = $container->get(RoleRepositoryInterface::class);
+        $users = $container->get(UserRepositoryInterface::class);
+        $agentTokenManager = $container->get(AgentTokenManager::class);
+
+        self::assertInstanceOf(UserSchemaInstaller::class, $userSchemaInstaller);
+        self::assertInstanceOf(EntitySchemaInstaller::class, $entitySchemaInstaller);
+        self::assertInstanceOf(RoleRepositoryInterface::class, $roles);
+        self::assertInstanceOf(UserRepositoryInterface::class, $users);
+        self::assertInstanceOf(AgentTokenManager::class, $agentTokenManager);
+
+        $command = new SiteInstallCommand(
+            configStorage: new InMemoryConfigStorage(),
+            snapshotStore: new InMemorySnapshotStore(),
+            userSchemaInstaller: $userSchemaInstaller,
+            entitySchemaInstaller: $entitySchemaInstaller,
+            roles: $roles,
+            users: $users,
+            agentTokenManager: $agentTokenManager,
+            clock: new SystemClock(),
+        );
+
+        $capturedJson = null;
+        $output = new class ($capturedJson) implements CliOutputInterface {
+            /**
+             * @param array<array-key, mixed>|null $captured
+             */
+            public function __construct(public ?array &$captured) {}
+
+            public function writeln(string $line): void {}
+
+            public function error(string $line): void {}
+
+            /** @param array<array-key, mixed> $payload */
+            public function json(array $payload): void
+            {
+                $this->captured = $payload;
+            }
+
+            /** @param list<string> $headers @param list<list<string>> $rows */
+            public function table(array $headers, array $rows): void {}
+
+            public function isJsonMode(): bool
+            {
+                return true;
+            }
+        };
+
+        $exitCode = $command->execute(new CliInput('site:install', jsonMode: true), $output);
+
+        self::assertSame(ExitCode::Ok, $exitCode);
+        self::assertIsArray($capturedJson);
+        self::assertSame([
+            'phrame_users',
+            'phrame_roles',
+            'phrame_user_roles',
+            'phrame_agent_tokens',
+            'phrame_audit_log',
+            'phrame_entities',
+            'phrame_entity_revisions',
+        ], $capturedJson['schemas_installed']);
+    }
+
+    public function testSiteInstallCommandHasZeroSymfonyConsoleImports(): void
+    {
+        $source = file_get_contents(dirname(__DIR__, 2) . '/src/Command/SiteInstallCommand.php');
+        self::assertIsString($source);
+        self::assertStringNotContainsString('Symfony\\Component\\Console', $source);
+    }
+
+    /**
+     * @param list<string> $argv
+     *
+     * @return array{ExitCode, string, string}
+     */
+    private function runCli(CliApplication $cli, array $argv): array
+    {
+        $stdout = fopen('php://memory', 'wb+');
+        $stderr = fopen('php://memory', 'wb+');
+        self::assertIsResource($stdout);
+        self::assertIsResource($stderr);
+
+        try {
+            $exitCode = $cli->run($argv, $stdout, $stderr);
+            rewind($stdout);
+            rewind($stderr);
+            $out = stream_get_contents($stdout);
+            $err = stream_get_contents($stderr);
+
+            return [$exitCode, $out === false ? '' : $out, $err === false ? '' : $err];
+        } finally {
+            fclose($stdout);
+            fclose($stderr);
+        }
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function decodeJson(string $raw): array
+    {
+        $decoded = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
+        self::assertIsArray($decoded);
+
+        $result = [];
+        foreach ($decoded as $key => $value) {
+            $result[(string) $key] = $value;
+        }
+
+        return $result;
+    }
+}

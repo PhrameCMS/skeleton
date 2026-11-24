@@ -1,0 +1,376 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Command;
+
+use PhrameCms\Cli\Contract\CommandInterface;
+use PhrameCms\Cli\ExitCode;
+use PhrameCms\Cli\Input\ArgumentDefinition;
+use PhrameCms\Cli\Input\CliInput;
+use PhrameCms\Cli\Input\OptionDefinition;
+use PhrameCms\Cli\Output\CliOutputInterface;
+use PhrameCms\Config\Contract\ConfigStorageInterface;
+use PhrameCms\Config\Contract\SnapshotStoreInterface;
+use PhrameCms\Config\Storage\DatabaseConfigStorage;
+use PhrameCms\Config\Storage\DatabaseSnapshotStore;
+use PhrameCms\Core\Exception\ValidationException;
+use PhrameCms\Core\Schema\ValidationError;
+use PhrameCms\Core\Schema\ValidationResult;
+use PhrameCms\Entity\Storage\EntitySchemaInstaller;
+use PhrameCms\User\Contract\RoleRepositoryInterface;
+use PhrameCms\User\Contract\UserRepositoryInterface;
+use PhrameCms\User\Model\Role;
+use PhrameCms\User\Model\User;
+use PhrameCms\User\Schema\UserSchemaInstaller;
+use PhrameCms\User\Security\AgentTokenManager;
+use Psr\Clock\ClockInterface;
+use SensitiveParameter;
+
+final readonly class SiteInstallCommand implements CommandInterface
+{
+    public const string COMMAND_NAME = 'site:install';
+    public const string ADMIN_ROLE_ID = 'role_admin';
+    public const string ADMIN_ROLE_NAME = 'admin';
+    public const string DEFAULT_ADMIN_USER = 'admin';
+    public const string DEFAULT_ADMIN_EMAIL = 'admin@example.com';
+    public const string DEFAULT_AGENT_NAME = 'local-dev-agent';
+    public const string DEFAULT_AGENT_SCOPES = '*';
+
+    public function __construct(
+        private ConfigStorageInterface $configStorage,
+        private SnapshotStoreInterface $snapshotStore,
+        private UserSchemaInstaller $userSchemaInstaller,
+        private EntitySchemaInstaller $entitySchemaInstaller,
+        private RoleRepositoryInterface $roles,
+        private UserRepositoryInterface $users,
+        private AgentTokenManager $agentTokenManager,
+        private ClockInterface $clock,
+    ) {}
+
+    public function name(): string
+    {
+        return self::COMMAND_NAME;
+    }
+
+    public function description(): string
+    {
+        return 'Idempotently install database schemas, default admin role/user, and optional AI agent token';
+    }
+
+    /**
+     * @return list<ArgumentDefinition>
+     */
+    public function arguments(): array
+    {
+        return [];
+    }
+
+    /**
+     * @return list<OptionDefinition>
+     */
+    public function options(): array
+    {
+        return [
+            new OptionDefinition(
+                name: 'admin-user',
+                description: 'Username for the initial administrator account',
+                acceptsValue: true,
+                default: self::DEFAULT_ADMIN_USER,
+            ),
+            new OptionDefinition(
+                name: 'admin-email',
+                description: 'Email address for the initial administrator account',
+                acceptsValue: true,
+                default: self::DEFAULT_ADMIN_EMAIL,
+            ),
+            new OptionDefinition(
+                name: 'admin-password',
+                description: 'Password for the initial administrator account (generated randomly when omitted)',
+                acceptsValue: true,
+            ),
+            new OptionDefinition(
+                name: 'issue-agent-token',
+                description: 'Issue an initial scoped AI Agent Token linked to the admin user',
+                acceptsValue: false,
+                default: false,
+            ),
+            new OptionDefinition(
+                name: 'agent-name',
+                description: 'Display name for the issued AI Agent Token',
+                acceptsValue: true,
+                default: self::DEFAULT_AGENT_NAME,
+            ),
+            new OptionDefinition(
+                name: 'agent-scopes',
+                description: 'Comma-separated permission scopes for the issued AI Agent Token',
+                acceptsValue: true,
+                default: self::DEFAULT_AGENT_SCOPES,
+            ),
+        ];
+    }
+
+    public function execute(CliInput $input, CliOutputInterface $output): ExitCode
+    {
+        $adminUsername = self::resolveRequiredStringOption($input, 'admin-user', self::DEFAULT_ADMIN_USER, 'Admin username cannot be empty.');
+        $adminEmail = self::resolveRequiredStringOption($input, 'admin-email', self::DEFAULT_ADMIN_EMAIL, 'Admin email cannot be empty.');
+        if (filter_var($adminEmail, FILTER_VALIDATE_EMAIL) === false) {
+            throw self::validationError('admin-email', sprintf('Invalid admin email address "%s".', $adminEmail));
+        }
+
+        $providedPassword = self::resolveOptionalPasswordOption($input);
+        $issueAgentToken = $input->flag('issue-agent-token');
+        $agentName = self::resolveRequiredStringOption($input, 'agent-name', self::DEFAULT_AGENT_NAME, 'Agent token name cannot be empty.');
+        $agentScopes = self::resolveScopesOption($input);
+
+        $schemasInstalled = $this->installSchemas();
+        $adminRole = $this->ensureAdminRole();
+        [$adminUser, $adminCreated, $generatedPassword] = $this->ensureAdminUser(
+            username: $adminUsername,
+            email: $adminEmail,
+            providedPassword: $providedPassword,
+            adminRoleId: $adminRole->id,
+        );
+
+        $agentTokenData = null;
+        if ($issueAgentToken) {
+            $issued = $this->agentTokenManager->issue(
+                name: $agentName,
+                scopes: $agentScopes,
+                onBehalfOf: $adminUser->id,
+            );
+
+            $agentTokenData = [
+                'id' => $issued->token->id,
+                'name' => $issued->token->name,
+                'token_prefix' => $issued->token->tokenPrefix,
+                'scopes' => $issued->token->scopes,
+                'on_behalf_of' => $issued->token->onBehalfOf,
+                'plaintext_token' => $issued->plaintextToken,
+            ];
+        }
+
+        if ($output->isJsonMode()) {
+            $payload = [
+                'ok' => true,
+                'schemas_installed' => $schemasInstalled,
+                'admin_created' => $adminCreated,
+                'admin_user' => $adminUser->toArray(),
+            ];
+
+            if ($generatedPassword !== null) {
+                $payload['generated_password'] = $generatedPassword;
+            }
+
+            if ($agentTokenData !== null) {
+                $payload['agent_token'] = $agentTokenData;
+            }
+
+            $output->json($payload);
+
+            return ExitCode::Ok;
+        }
+
+        $output->writeln('PhrameCMS installation complete.');
+
+        $rows = [
+            ['Schemas installed', implode(', ', $schemasInstalled)],
+            ['Admin role', sprintf('%s (%s)', $adminRole->name, $adminRole->id)],
+            [
+                'Admin user',
+                sprintf('%s <%s> (%s)', $adminUser->username, $adminUser->email, $adminCreated ? 'created' : 'existing'),
+            ],
+        ];
+
+        if ($generatedPassword !== null) {
+            $rows[] = ['Generated password (shown once)', $generatedPassword];
+        }
+
+        if ($agentTokenData !== null) {
+            $rows[] = ['Agent token name', $agentTokenData['name']];
+            $rows[] = ['Agent token scopes', implode(', ', $agentTokenData['scopes'])];
+            $rows[] = ['Agent token (shown once)', $agentTokenData['plaintext_token']];
+        }
+
+        $output->table(['Item', 'Value'], $rows);
+
+        return ExitCode::Ok;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function installSchemas(): array
+    {
+        $installed = [];
+
+        if ($this->configStorage instanceof DatabaseConfigStorage) {
+            $this->configStorage->ensureSchema();
+            $installed[] = DatabaseConfigStorage::DEFAULT_TABLE;
+        }
+
+        if ($this->snapshotStore instanceof DatabaseSnapshotStore) {
+            $this->snapshotStore->ensureSchema();
+            $installed[] = DatabaseSnapshotStore::DEFAULT_TABLE;
+        }
+
+        $this->userSchemaInstaller->install();
+        $installed[] = UserSchemaInstaller::TABLE_USERS;
+        $installed[] = UserSchemaInstaller::TABLE_ROLES;
+        $installed[] = UserSchemaInstaller::TABLE_USER_ROLES;
+        $installed[] = UserSchemaInstaller::TABLE_AGENT_TOKENS;
+        $installed[] = UserSchemaInstaller::TABLE_AUDIT_LOG;
+
+        $this->entitySchemaInstaller->install();
+        $installed[] = $this->entitySchemaInstaller->entitiesTable();
+        $installed[] = $this->entitySchemaInstaller->revisionsTable();
+
+        return $installed;
+    }
+
+    private function ensureAdminRole(): Role
+    {
+        $existing = $this->roles->findByName(self::ADMIN_ROLE_NAME);
+        if ($existing !== null) {
+            return $existing;
+        }
+
+        $role = new Role(
+            id: self::ADMIN_ROLE_ID,
+            name: self::ADMIN_ROLE_NAME,
+            label: 'Administrator',
+            permissions: ['*'],
+        );
+
+        $this->roles->save($role);
+
+        return $role;
+    }
+
+    /**
+     * @return array{User, bool, ?string}
+     */
+    private function ensureAdminUser(
+        string $username,
+        string $email,
+        #[SensitiveParameter]
+        ?string $providedPassword,
+        string $adminRoleId,
+    ): array {
+        $existing = $this->users->findByUsername($username);
+        if ($existing !== null) {
+            if (!in_array($adminRoleId, $existing->roleIds, true)) {
+                $this->users->assignRole($existing->id, $adminRoleId);
+                $existing = $this->users->findById($existing->id) ?? $existing;
+            }
+
+            return [$existing, false, null];
+        }
+
+        $generatedPassword = null;
+        if ($providedPassword === null) {
+            $generatedPassword = self::generateStrongPassword();
+            $plaintextPassword = $generatedPassword;
+        } else {
+            $plaintextPassword = $providedPassword;
+        }
+
+        $now = $this->clock->now();
+        $user = new User(
+            id: 'usr_' . bin2hex(random_bytes(16)),
+            username: $username,
+            email: $email,
+            active: true,
+            roleIds: [$adminRoleId],
+            createdAt: $now,
+            updatedAt: $now,
+            passwordHash: self::hashPassword($plaintextPassword),
+        );
+
+        $this->users->save($user);
+
+        return [$user, true, $generatedPassword];
+    }
+
+    private static function resolveRequiredStringOption(
+        CliInput $input,
+        string $optionName,
+        string $default,
+        string $emptyMessage,
+    ): string {
+        $raw = $input->option($optionName);
+        if ($raw === null) {
+            return $default;
+        }
+
+        if (!is_string($raw) || trim($raw) === '') {
+            throw self::validationError($optionName, $emptyMessage);
+        }
+
+        return trim($raw);
+    }
+
+    private static function resolveOptionalPasswordOption(CliInput $input): ?string
+    {
+        $raw = $input->option('admin-password');
+        if ($raw === null) {
+            return null;
+        }
+
+        if (!is_string($raw) || $raw === '') {
+            throw self::validationError('admin-password', 'Admin password cannot be empty when explicitly provided.');
+        }
+
+        return $raw;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private static function resolveScopesOption(CliInput $input): array
+    {
+        $raw = $input->option('agent-scopes');
+        if ($raw === null) {
+            return [self::DEFAULT_AGENT_SCOPES];
+        }
+
+        if (!is_string($raw)) {
+            throw self::validationError('agent-scopes', 'Agent scopes must be a comma-separated string.');
+        }
+
+        $scopes = array_values(array_unique(array_filter(
+            array_map(trim(...), explode(',', $raw)),
+            static fn(string $scope): bool => $scope !== '',
+        )));
+
+        if ($scopes === []) {
+            throw self::validationError('agent-scopes', 'Agent scopes cannot be empty.');
+        }
+
+        return $scopes;
+    }
+
+    private static function generateStrongPassword(): string
+    {
+        return rtrim(strtr(base64_encode(random_bytes(24)), '+/', '-_'), '=');
+    }
+
+    private static function hashPassword(#[SensitiveParameter] string $plaintextPassword): string
+    {
+        return password_hash($plaintextPassword, PASSWORD_ARGON2ID);
+    }
+
+    private static function validationError(string $path, string $message): ValidationException
+    {
+        return ValidationException::fromResult(
+            result: ValidationResult::invalid([
+                new ValidationError(
+                    path: $path,
+                    message: $message,
+                    keyword: 'cli',
+                ),
+            ]),
+            message: $message,
+        );
+    }
+}

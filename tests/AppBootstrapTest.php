@@ -6,6 +6,7 @@ namespace App\Tests;
 
 use App\AppBootstrap;
 use App\AppConfig;
+use App\AppModule;
 use PhrameCms\Cli\CliApplication;
 use PhrameCms\Config\ConfigModule;
 use PhrameCms\Config\Contract\ConfigStorageInterface;
@@ -77,7 +78,7 @@ final class AppBootstrapTest extends TestCase
             $kernel->modules(),
         );
 
-        self::assertCount(8, $moduleNames);
+        self::assertCount(9, $moduleNames);
         foreach ([
             'phrame.database',
             'phrame.config',
@@ -87,6 +88,7 @@ final class AppBootstrapTest extends TestCase
             'phrame.api',
             'phrame.mcp',
             'phrame.cli',
+            'phrame.app',
         ] as $expectedModule) {
             self::assertContains($expectedModule, $moduleNames);
         }
@@ -127,7 +129,7 @@ final class AppBootstrapTest extends TestCase
         $kernel = AppBootstrap::boot($config, [$extraModule]);
 
         self::assertSame('registered', $kernel->container()->get('app.test_marker'));
-        self::assertCount(9, $kernel->modules());
+        self::assertCount(10, $kernel->modules());
     }
 
     public function testCreatesParentDirectoryAndBootsOnFileSqliteWhenExtensionLoaded(): void
@@ -169,5 +171,19 @@ final class AppBootstrapTest extends TestCase
 
         self::assertTrue($kernel->isBooted());
         self::assertDirectoryDoesNotExist($this->tempDir . '/var');
+    }
+
+    public function testAppModuleMetadataAndDependencies(): void
+    {
+        $module = new AppModule();
+
+        self::assertSame('phrame.app', $module->name());
+        self::assertSame([
+            'phrame.database',
+            'phrame.config',
+            'phrame.user',
+            'phrame.entity',
+            'phrame.cli',
+        ], $module->dependencies());
     }
 }

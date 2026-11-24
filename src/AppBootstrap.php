@@ -58,6 +58,7 @@ final class AppBootstrap
             new ApiModule(),
             new McpModule(auditDefaultLimit: $config->mcpAuditDefaultLimit),
             new CliModule(),
+            new AppModule(),
             ...$extraModules,
         ];
 
