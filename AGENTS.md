@@ -1,34 +1,217 @@
-# AGENTS.md — `PhrameCMS/skeleton`
+# AGENTS.md — PhrameCMS Site & Custom Module Builder Playbook
 
-## Repository Role
-`phramecms/skeleton` is the runnable PHP 8.5 **project template** (`"type": "project"`) installed via `composer create-project phramecms/skeleton`.
+This project is built on **PhrameCMS** (`phramecms/cms`: `core` + 10 official modules: `database`, `config`, `routing`, `user`, `entity`, `proposal`, `api`, `mcp`, `cli`, `admin`) with thin application entrypoints:
 
-It requires `phramecms/cms` (the pure metapackage bundling `core` + all 8 official modules) and provides thin, production-safe application entrypoints:
-- `src/AppBootstrap.php` — environment-driven `Kernel` factory (no hard-coded secrets or superglobals)
-- `src/AppModule.php` — project-level module registering project CLI commands (such as `site:install`)
-- `public/index.php` — PSR-7 HTTP SAPI entrypoint (`nyholm/psr7-server` -> `HttpKernel` -> `ResponseEmitter`)
-- `bin/phrame` — CLI executable (`CliApplication`)
-- `bin/phrame-mcp` — Authenticated Stdio MCP server (`TokenAuthenticatorInterface` -> `StdioTransport`)
-- `bin/dev` & `docker-dev/` — Optional local-development-only Docker Compose helper (`nginx` + `php-fpm` + SQLite default, with Postgres/MariaDB overlays; safe to remove)
-- `config/sync/` — canonical Git-tracked configuration sync directory
+- `public/index.php` — PSR-7/PSR-15 HTTP SAPI entrypoint (Admin UI at `/admin`, REST API at `/api/v1`, OpenAPI 3.1 at `/api/v1/openapi.json`, Streamable HTTP MCP at `/mcp`)
+- `bin/phrame` — CLI binary (`site:install`, `schema:install`, `modules:list`, `op:list`, `op:describe`, `op:run`, `--json`)
+- `bin/phrame-mcp` — Deny-by-default authenticated Stdio MCP server (`TokenAuthenticatorInterface` -> `StdioTransport`)
+- `src/AppBootstrap.php` — Environment-driven `Kernel` factory (do not hard-code secrets, superglobals, or custom modules here)
+- `src/AppModule.php` — Built-in project module (`phrame.app`) registering `site:install` and `schema:install`
+- `config/modules.php` — Declarative project-local custom module registry (auto-loaded across HTTP, CLI, and MCP)
+- `config/sync/` — Git-tracked canonical JSON configuration sync directory
+- `bin/dev` & `docker-dev/` — Optional local-dev Docker Compose helper (`nginx` + `php-fpm` + SQLite default, with Postgres/MariaDB overlays; safe to remove)
 
-## Strict Boundaries (Non-Goals)
-- Keep this repository **thin**: domain logic, entity storage, RBAC, REST controllers, and MCP protocol handling belong in the official `phramecms/*` library packages, NOT duplicated here.
-- Never commit `.env`, SQLite database files (`var/*.sqlite`), real tokens, or machine-specific paths.
-- Never bypass RBAC or `TokenAuthenticatorInterface` in `bin/phrame-mcp` or `public/index.php`.
+---
 
-## Dependencies (Early `0.x` Forgejo VCS)
-- `phramecms/cms: dev-main` (with Forgejo HTTPS VCS repository entries for `cms` and the 9 official modules during `0.x`)
-- `nyholm/psr7-server: ^1.1` (SAPI PSR-7 `ServerRequestInterface` creator for `public/index.php`)
+## 1. Decision Tree: Config-Driven Modeling vs. Custom PHP Module
 
-## Coding Standards
-- PHP `^8.5`, `declare(strict_types=1);` in every PHP file.
-- PSR-4 namespace: `App\` -> `src/`, tests: `App\Tests\` -> `tests/`.
-- All quality gates MUST pass via `composer check` (PHP lint, PHPStan level max with `spaze/phpstan-disallowed-calls`, PHP-CS-Fixer `@PER-CS` + strict rules, PHPUnit).
-- All tests MUST be self-contained using temporary directories / `InMemoryConnection` or SQLite (when `pdo_sqlite` is loaded) with zero external DB server required.
+Always choose the simplest mechanism that fits the requirement:
 
-## Workflow & Verification
-1. Pick issues with `status/ready` + zero open Forgejo dependencies.
-2. Flip to `status/in-progress`, branch `feat/issue-<id>-<slug>` (or `chore/...` / `docs/...`), implement + tests.
-3. Run `composer check` before pushing.
-4. Open PR with `Closes #<id>`, flip issue to `status/in-review`. Human merge by default unless `agent/auto-merge` is set and CI is green.
+### Use Config / Operations / MCP (No PHP Code Needed) when:
+- You are defining or evolving **content models** (entity types, bundles, fields, validation constraints, cardinality, label templates):
+  - `entity_type.create` — create or update an entity type (e.g. `content`, `catalog`)
+  - `bundle.create` — create or update a bundle (e.g. `article`, `product`) with default workflow state and `label_template`
+  - `field_storage.create` — define reusable field storage using built-in field types (`string`, `text`, `integer`, `float`, `boolean`, `datetime`, `json`, `slug`, `entity_reference`)
+  - `field_instance.attach` — attach a field to a bundle with label, description, `required`, `default_value`, `constraints`, and `api_visible`
+- You are managing **content, workflow transitions, roles, users, agent tokens, or Admin appearance** (`entity.*`, `config.*`, `role.*`, `user.*`, `agent_token.*`, `proposal.*`).
+- Run schema/config changes through CLI (`./bin/phrame op:run ...`), MCP (`tools/call`), or `/admin/schema`, then export to Git via `./bin/phrame op:run config.export --scopes=config.export`.
+
+### Build a Custom PHP Module (`PhrameCms\Core\Contract\ModuleInterface`) when:
+- You need custom **business operations** exposed uniformly across CLI, MCP, REST, and Change Proposals (`phrame.operation`).
+- You need **event/alter subscribers** reacting to entity saves/deletes/transitions, config changes, bundle JSON Schema compilation, or OpenAPI generation (`phrame.event_subscriber`).
+- You need custom **database tables** managed outside entity JSON payloads (`phrame.schema_installer`).
+- You need a new **structured field type** (`phrame.field_type`) and/or a custom **Admin UI form widget** (`phrame.admin_field_widget`).
+- You need custom **HTTP endpoints**, **PSR-15 middleware**, **Admin UI pages**, **Admin sidebar items**, **Admin themes/templates**, **CLI commands**, **config schemas**, or **MCP read-only resources**.
+
+---
+
+## 2. Creating & Registering a Custom Module
+
+### Module Lifecycle & Container DX
+Place project-local modules under `src/Module/<Feature>/` (PSR-4 namespace `App\Module\<Feature>\`). Implement `PhrameCms\Core\Contract\ModuleInterface`:
+
+```php
+<?php
+
+declare(strict_types=1);
+
+namespace App\Module\Catalog;
+
+use PhrameCms\Core\Contract\ContainerBuilderInterface;
+use PhrameCms\Core\Contract\ModuleInterface;
+use PhrameCms\Core\Contract\TaggedContainerInterface;
+use PhrameCms\Core\Operation\OperationRegistry;
+use PhrameCms\Database\Contract\SchemaInstallerInterface;
+use PhrameCms\Database\DatabaseModule;
+use Psr\Container\ContainerInterface;
+
+final readonly class CatalogModule implements ModuleInterface
+{
+    public const string NAME = 'app.catalog';
+
+    public function name(): string
+    {
+        return self::NAME;
+    }
+
+    /** @return list<string> */
+    public function dependencies(): array
+    {
+        return [DatabaseModule::NAME];
+    }
+
+    public function register(ContainerBuilderInterface $builder): void
+    {
+        // Preferred: zero-boilerplate constructor autowiring + service tags
+        $builder->autowire(CatalogRepository::class);
+        $builder->autowire(CatalogSchemaInstaller::class, [SchemaInstallerInterface::SERVICE_TAG]);
+        $builder->autowire(CatalogSyncOperation::class, [OperationRegistry::OPERATION_TAG]);
+    }
+
+    public function boot(ContainerInterface $container): void
+    {
+        if ($container instanceof TaggedContainerInterface) {
+            // Typed resolution helpers avoid manual instanceof boilerplate:
+            $repo = $container->getTyped(CatalogRepository::class, CatalogRepository::class);
+            $installers = $container->taggedAs(
+                SchemaInstallerInterface::SERVICE_TAG,
+                SchemaInstallerInterface::class,
+            );
+        }
+    }
+}
+```
+
+Official module names for `dependencies()`:
+- `DatabaseModule::NAME` (`phrame.database`)
+- `ConfigModule::NAME` (`phrame.config`)
+- `RoutingModule::NAME` (`phrame.routing`)
+- `UserModule::NAME` (`phrame.user`)
+- `EntityModule::NAME` (`phrame.entity`)
+- `ProposalModule::NAME` (`phrame.proposal`)
+- `ApiModule::NAME` (`phrame.api`)
+- `McpModule::NAME` (`phrame.mcp`)
+- `'phrame.cli'` (`PhrameCms\Cli\CliModule`)
+- `AdminModule::NAME` (`phrame.admin`)
+
+### Registration Mechanisms (Zero Edits to `public/index.php`, `bin/phrame`, or `bin/phrame-mcp`)
+`App\ModuleDiscovery` automatically loads modules in deterministic precedence (`built-in` > `$extraModules` > `config/modules.php` > Composer `extra.phramecms.modules`):
+
+1. **Project-local modules (`config/modules.php`)**: Return a sequential `list<ModuleInterface|class-string<ModuleInterface>>`:
+   ```php
+   <?php
+
+   declare(strict_types=1);
+
+   return [
+       App\Module\Catalog\CatalogModule::class,          // zero-arg constructor auto-instantiated
+       new App\Module\Custom\CustomModule(flag: true),   // explicit instance when args are needed
+   ];
+   ```
+2. **Reusable Composer packages (`extra.phramecms.modules`)**: Declare in the package's `composer.json` (discovered from `vendor/composer/installed.json` unless `PHRAME_DISCOVER_COMPOSER_MODULES=0`):
+   ```json
+   {
+     "extra": {
+       "phramecms": {
+         "modules": ["Vendor\\Pkg\\MyModule"]
+       }
+     }
+   }
+   ```
+   To override a Composer-discovered module with custom constructor arguments, instantiate it directly in `config/modules.php`.
+
+---
+
+## 3. Complete 13-Service-Tag Cheat Sheet
+
+Register services via `$builder->autowire(MyService::class, [<TAG_CONSTANT>])` or `$builder->singleton(..., [<TAG_CONSTANT>])` (use `$builder->tag($id, <TAG_CONSTANT>, priority: ...)` when explicit priority ordering is needed; higher priority runs first):
+
+| Tag String | Constant | Interface | Unlocks Across HTTP / Admin / CLI / MCP / Proposals |
+| :--- | :--- | :--- | :--- |
+| `phrame.operation` | `PhrameCms\Core\Operation\OperationRegistry::OPERATION_TAG` | `PhrameCms\Core\Contract\OperationInterface` | Unified business operation via `OperationBus` (JSON Schema validation, RBAC, audit log, idempotency, dry-run); auto-exposed in CLI (`op:list`, `op:describe`, `op:run`), MCP (`tools/list`, `tools/call`), and Change Proposals (`proposal.create` -> `proposal.approve` when `mutatesState: true` & `supportsDryRun: true`). |
+| `phrame.event_subscriber` | `PhrameCms\Core\Contract\EventSubscriberInterface::SERVICE_TAG` | `PhrameCms\Core\Contract\EventSubscriberInterface` | Subscribes (`EventSubscription`) to PSR-14 domain events & `AlterEvent` hooks: `ConfigChangedEvent`, `BundleSchemaAlterEvent`, `OpenApiAlterEvent`, `EntityPreSaveEvent`, `EntityPostSaveEvent`, `EntityPreDeleteEvent`, `EntityPostDeleteEvent`, `EntityTransitionedEvent`. |
+| `phrame.schema_installer` | `PhrameCms\Database\Contract\SchemaInstallerInterface::SERVICE_TAG` | `PhrameCms\Database\Contract\SchemaInstallerInterface` | Idempotent DB table creation via `SchemaInstallRunner::installAll()` during `./bin/phrame site:install` and `./bin/phrame schema:install`. |
+| `phrame.field_type` | `PhrameCms\Entity\Contract\FieldTypeInterface::SERVICE_TAG` | `PhrameCms\Entity\Contract\FieldTypeInterface` | Custom field type usable in `field_storage.create`, compiled into Bundle JSON Schema, validated & normalized/denormalized across API, MCP, CLI, and Admin. |
+| `phrame.route_provider` | `PhrameCms\Routing\Contract\RouteProviderInterface::SERVICE_TAG` | `PhrameCms\Routing\Contract\RouteProviderInterface` | Registers PSR-7 HTTP `Route` definitions in `RouteCollection` dispatched by `HttpKernel`. |
+| `phrame.http_middleware` | `PhrameCms\Routing\HttpKernel::MIDDLEWARE_TAG` | `Psr\Http\Server\MiddlewareInterface` | Global PSR-15 HTTP middleware in `HttpKernel` (ordered by descending tag priority). |
+| `phrame.config_schema` | `PhrameCms\Config\Contract\ConfigSchemaProviderInterface::SERVICE_TAG` | `PhrameCms\Config\Contract\ConfigSchemaProviderInterface` | Prefix-scoped JSON Schema validation for config keys (e.g. `my_module.`) enforced on `config.set`, `config.import`, REST API, Admin UI, and MCP. |
+| `phrame.cli_command` | `PhrameCms\Cli\CliApplication::COMMAND_TAG` | `PhrameCms\Cli\Contract\CommandInterface` | First-class CLI command executed via `./bin/phrame <name>` with structured args/options and `--json` mode. |
+| `phrame.mcp_resource_provider` | `PhrameCms\Mcp\Contract\McpResourceProviderInterface::SERVICE_TAG` | `PhrameCms\Mcp\Contract\McpResourceProviderInterface` | Read-only `phrame://...` resources exposed to AI agents via MCP `resources/list` and `resources/read` (Stdio & HTTP). |
+| `phrame.admin_menu` | `PhrameCms\Admin\Contract\AdminMenuProviderInterface::SERVICE_TAG` | `PhrameCms\Admin\Contract\AdminMenuProviderInterface` | Adds permission-filtered `AdminMenuItem` links to the `/admin` sidebar navigation. |
+| `phrame.admin_theme` | `PhrameCms\Admin\Contract\AdminThemeInterface::SERVICE_TAG` | `PhrameCms\Admin\Contract\AdminThemeInterface` | Pluggable Admin UI theme (template layers, allowlisted `/admin/assets/<key>` files, CSS/JS, variables) selectable in `/admin/appearance` or `config/sync/admin.settings.json`. |
+| `phrame.admin_template_namespace` | `PhrameCms\Admin\Contract\AdminTemplateNamespaceProviderInterface::SERVICE_TAG` | `PhrameCms\Admin\Contract\AdminTemplateNamespaceProviderInterface` | Registers a module Twig namespace (`@my_module/...`) usable in custom Admin pages (`AdminResponder::renderPage()`) and field widgets; project overrides in `templates/admin/modules/<namespace>/` take precedence automatically. |
+| `phrame.admin_field_widget` | `PhrameCms\Admin\Contract\FieldFormWidgetInterface::SERVICE_TAG` | `PhrameCms\Admin\Contract\FieldFormWidgetInterface` | Custom `/admin/content/...` HTML form control (`inputType()`, optional Twig partial `template()`, `coerce()`, `formatForForm()`) for built-in or custom field types. |
+
+---
+
+## 4. Route Security, Auth `meta`, and CSRF Rules
+
+`PhrameCms\User\Http\BearerAuthMiddleware` runs globally in `HttpKernel` and is **deny-by-default**:
+
+1. **Default (Bearer Token API route — no `meta` required)**:
+   - Requires `Authorization: Bearer <token>` validated by `TokenAuthenticatorInterface`.
+   - Sets request attribute `BearerAuthMiddleware::ACTOR_ATTRIBUTE` (`phrame.actor`).
+   - Returns `401 Unauthorized` RFC 9457 Problem Details when missing or invalid.
+   - Always execute domain mutations through `OperationBus` (never bypass RBAC).
+2. **Public route (`meta: ['public' => true]`)**:
+   - Skips `BearerAuthMiddleware` when no `Authorization` header is sent (still authenticates if a valid Bearer header is present, and rejects malformed/invalid Bearer headers with `401`).
+   - Use ONLY for intentionally public endpoints (e.g. health checks, public frontend pages, webhooks with their own signature check).
+3. **Admin session route (`meta: ['auth' => 'session']`)**:
+   - **MUST** pair `meta: ['auth' => 'session']` with `middlewares: [AdminModule::SESSION_AUTH_MIDDLEWARE_SERVICE]`!
+   - `meta: ['auth' => 'session']` tells `BearerAuthMiddleware` to defer to `SessionAuthMiddleware`, which validates the `phrame_session` cookie (redirecting unauthenticated requests `302 -> /admin/login`), sets `BearerAuthMiddleware::ACTOR_ATTRIBUTE` (`phrame.actor`) and `SessionAuthMiddleware::SESSION_ATTRIBUTE` (`phrame.session`), and enforces CSRF validation (`_csrf` form field or `X-CSRF-Token` header) on every `POST`, `PUT`, `PATCH`, and `DELETE` request (`403` on failure).
+   - Render Admin pages with `AdminResponder::renderPage($request, '@my_module/page.html.twig', 'Title', $context)` (extends `layout.html.twig`, automatically supplies `nav_groups`, `actor`, `csrf_token`, and `theme`).
+   - Always enforce feature permissions in custom Admin controllers via `OperationBus` or `PolicyEnforcerInterface::assertAllowed()` (matching any `requiredPermission` set on `AdminMenuItem`).
+
+---
+
+## 5. Database Schemas, Config Sync & Testing Conventions
+
+### Database Schemas
+- Implement `SchemaInstallerInterface` using `$connection->schema()->createTable(...)` and `TableBlueprint` (portable across SQLite, PostgreSQL, and MariaDB/MySQL; never concatenate untrusted values into SQL).
+- Make `install()` strictly idempotent (`if ($this->isInstalled()) { return; }`).
+- After adding a new module with tables to an existing site, run:
+  ```bash
+  ./bin/phrame schema:install
+  # Or JSON output:
+  ./bin/phrame schema:install --json
+  ```
+- Fresh installations run `./bin/phrame site:install --issue-agent-token` (which invokes `SchemaInstallRunner::installAll()` for all official + custom installers).
+
+### Configuration Sync (`config/sync/`)
+- Active config lives in the database (`DatabaseConfigStorage`); canonical, deterministically sorted JSON files live in `config/sync/` (`FileConfigStorage`).
+- Export active DB changes to Git: `./bin/phrame op:run config.export --scopes=config.export`
+- Preview import before applying: `./bin/phrame op:run config.import --dry-run --scopes=config.import`
+- Apply atomically (with rollback snapshot): `./bin/phrame op:run config.import --scopes=config.import`
+
+### Self-Contained Testing
+- Boot the full stack in-process via `AppBootstrap::boot(new AppConfig(projectRoot: $tempDir, dsn: 'memory://', configSyncDir: $tempDir . '/config/sync', debug: false, discoverComposerModules: false))` (zero external database servers required).
+- For SQLite-specific tests, guard with `if (!extension_loaded('pdo_sqlite')) { self::markTestSkipped(...); }` and write SQLite files strictly inside a per-test `sys_get_temp_dir()` folder cleaned up in `tearDown()`.
+- Exercise custom modules end-to-end through `CliApplication`, `HttpKernel`, `OperationBus`, and `McpServerInterface` (see `tests/AppBootstrapTest.php` and `tests/Fixtures/FullStackCustomModule.php` for patterns).
+
+---
+
+## 6. Project Standards & Quality Gates
+
+- **PHP `^8.5`** with `declare(strict_types=1);` in every PHP file.
+- **PSR-4 namespaces**: `App\` -> `src/`, `App\Tests\` -> `tests/`.
+- **Secret hygiene**: Never commit `.env`, SQLite files (`var/*.sqlite`), real passwords, or API/agent tokens.
+- **No direct Twig leaks**: Keep Twig inside `phramecms/admin`'s `TwigTemplateRenderer` (use `TemplateRendererInterface`, `AdminResponder`, and `@namespace/...` templates; never depend on `Twig\Environment` in module contracts).
+- **Mandatory verification before committing**:
+  ```bash
+  bash -n bin/dev && composer check
+  ```
+  `composer check` enforces:
+  1. `composer lint` — `php -l` across `src/`, `tests/`, `public/`, `config/`, `bin/phrame`, `bin/phrame-mcp`
+  2. `composer stan` — PHPStan level `max` (`treatPhpDocTypesAsCertain: false`, `spaze/phpstan-disallowed-calls`)
+  3. `composer cs:check` — PHP-CS-Fixer (`@PER-CS` + strict comparison/param/import rules; fix with `composer cs:fix`)
+  4. `composer test` — PHPUnit test suite
