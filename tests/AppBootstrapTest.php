@@ -234,6 +234,110 @@ final class AppBootstrapTest extends TestCase
         self::assertStringContainsString('; Secure', $secureLoginResponse->getHeaderLine('Set-Cookie'));
     }
 
+    public function testAdminTemplateAndAssetOverridesRenderOverrideAndFallBackToBuiltIns(): void
+    {
+        $templatesOverrideDir = $this->tempDir . '/templates/admin';
+        $assetsOverrideDir = $this->tempDir . '/assets/admin';
+        mkdir($templatesOverrideDir, 0o775, true);
+        mkdir($assetsOverrideDir, 0o775, true);
+
+        file_put_contents(
+            $templatesOverrideDir . '/login.html.twig',
+            <<<'TWIG'
+            {% extends '@admin_base/login.html.twig' %}
+
+            {% block title %}Custom Project Login — {{ page_title }}{% endblock %}
+            {% block head_extra %}
+                <meta name="x-project-override" content="login-override-active">
+            {% endblock %}
+            TWIG,
+        );
+
+        file_put_contents(
+            $assetsOverrideDir . '/admin.css',
+            ":root { --admin-primary: #e11d48; }\n/* project-css-override */\n",
+        );
+
+        $config = AppConfig::fromEnvironment($this->tempDir, ['PHRAME_DSN' => 'memory://']);
+        self::assertSame($templatesOverrideDir, $config->adminTemplatesDir);
+        self::assertSame($assetsOverrideDir, $config->adminAssetsDir);
+
+        $kernel = AppBootstrap::boot($config);
+        $container = $kernel->container();
+        $cli = $container->get(CliApplication::class);
+        $httpKernel = $container->get(HttpKernel::class);
+        self::assertInstanceOf(CliApplication::class, $cli);
+        self::assertInstanceOf(HttpKernel::class, $httpKernel);
+
+        $this->runSiteInstall($cli, 'OverridePass123!');
+
+        // GET /admin/login renders the project-level login.html.twig override (extending @admin_base)
+        $loginResponse = $httpKernel->handle(new ServerRequest('GET', '/admin/login'));
+        self::assertSame(200, $loginResponse->getStatusCode());
+        $loginHtml = (string) $loginResponse->getBody();
+        self::assertStringContainsString('<title>Custom Project Login —', $loginHtml);
+        self::assertStringContainsString('content="login-override-active"', $loginHtml);
+        self::assertStringContainsString('action="/admin/login"', $loginHtml);
+
+        // Sign in and verify GET /admin falls back cleanly to built-in phramecms/admin templates
+        $loginSubmit = (new ServerRequest('POST', 'http://127.0.0.1:8080/admin/login'))
+            ->withHeader('Content-Type', 'application/x-www-form-urlencoded')
+            ->withParsedBody([
+                'username' => 'admin',
+                'password' => 'OverridePass123!',
+            ]);
+        $postLoginResponse = $httpKernel->handle($loginSubmit);
+        self::assertSame(302, $postLoginResponse->getStatusCode());
+        $sessionToken = self::extractSessionCookie($postLoginResponse);
+        self::assertNotSame('', $sessionToken);
+
+        $dashboardResponse = $httpKernel->handle(
+            (new ServerRequest('GET', '/admin'))
+                ->withCookieParams([SessionCookie::DEFAULT_NAME => $sessionToken]),
+        );
+        self::assertSame(200, $dashboardResponse->getStatusCode());
+        $dashboardHtml = (string) $dashboardResponse->getBody();
+        self::assertStringContainsString('Overview metrics', $dashboardHtml);
+        self::assertStringContainsString('Content Model', $dashboardHtml);
+        self::assertStringNotContainsString('login-override-active', $dashboardHtml);
+
+        // GET /admin/assets/admin.css serves the project override while admin.js falls back to built-in
+        $cssResponse = $httpKernel->handle(new ServerRequest('GET', '/admin/assets/admin.css'));
+        self::assertSame(200, $cssResponse->getStatusCode());
+        self::assertSame('text/css; charset=utf-8', $cssResponse->getHeaderLine('Content-Type'));
+        self::assertStringContainsString('project-css-override', (string) $cssResponse->getBody());
+
+        $jsResponse = $httpKernel->handle(new ServerRequest('GET', '/admin/assets/admin.js'));
+        self::assertSame(200, $jsResponse->getStatusCode());
+        self::assertSame('application/javascript; charset=utf-8', $jsResponse->getHeaderLine('Content-Type'));
+        self::assertNotSame('', trim((string) $jsResponse->getBody()));
+    }
+
+    public function testBootsCleanlyWhenAdminOverrideDirectoriesAreAbsent(): void
+    {
+        self::assertDirectoryDoesNotExist($this->tempDir . '/templates/admin');
+        self::assertDirectoryDoesNotExist($this->tempDir . '/assets/admin');
+
+        $config = AppConfig::fromEnvironment($this->tempDir, ['PHRAME_DSN' => 'memory://']);
+        self::assertNull($config->adminTemplatesDir);
+        self::assertNull($config->adminAssetsDir);
+
+        $kernel = AppBootstrap::boot($config);
+        self::assertTrue($kernel->isBooted());
+
+        $httpKernel = $kernel->container()->get(HttpKernel::class);
+        self::assertInstanceOf(HttpKernel::class, $httpKernel);
+
+        $loginResponse = $httpKernel->handle(new ServerRequest('GET', '/admin/login'));
+        self::assertSame(200, $loginResponse->getStatusCode());
+        self::assertStringContainsString('PhrameCMS Admin', (string) $loginResponse->getBody());
+
+        $cssResponse = $httpKernel->handle(new ServerRequest('GET', '/admin/assets/admin.css'));
+        self::assertSame(200, $cssResponse->getStatusCode());
+        self::assertSame('text/css; charset=utf-8', $cssResponse->getHeaderLine('Content-Type'));
+        self::assertStringContainsString('--admin-primary', (string) $cssResponse->getBody());
+    }
+
     public function testCreatesParentDirectoryAndBootsOnFileSqliteWhenExtensionLoaded(): void
     {
         if (!extension_loaded('pdo_sqlite')) {

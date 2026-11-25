@@ -62,6 +62,8 @@ final class AppBootstrap
             new AdminModule(
                 debug: $config->debug,
                 secureCookie: $config->adminSecureCookie ? true : null,
+                templateOverridePaths: $config->adminTemplatesDir !== null ? [$config->adminTemplatesDir] : [],
+                assetsOverrideDir: $config->adminAssetsDir,
             ),
             new AppModule(),
             ...$extraModules,

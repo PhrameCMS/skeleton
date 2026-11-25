@@ -20,6 +20,8 @@ final readonly class AppConfig
         public bool $debug = false,
         public int $mcpAuditDefaultLimit = self::DEFAULT_MCP_AUDIT_LIMIT,
         public bool $adminSecureCookie = false,
+        public ?string $adminTemplatesDir = null,
+        public ?string $adminAssetsDir = null,
     ) {
         if (trim($this->projectRoot) === '') {
             throw new InvalidArgumentException('Project root path cannot be empty.');
@@ -38,6 +40,14 @@ final readonly class AppConfig
                 'MCP audit default limit must be at least 1, got %d.',
                 $this->mcpAuditDefaultLimit,
             ));
+        }
+
+        if ($this->adminTemplatesDir !== null && trim($this->adminTemplatesDir) === '') {
+            throw new InvalidArgumentException('Admin templates override directory cannot be empty.');
+        }
+
+        if ($this->adminAssetsDir !== null && trim($this->adminAssetsDir) === '') {
+            throw new InvalidArgumentException('Admin assets override directory cannot be empty.');
         }
     }
 
@@ -59,6 +69,14 @@ final readonly class AppConfig
 
         $debug = self::parseBool($env['PHRAME_DEBUG'] ?? null);
         $adminSecureCookie = self::parseBool($env['PHRAME_ADMIN_SECURE_COOKIE'] ?? null);
+        $adminTemplatesDir = self::resolveOptionalDirectory(
+            $env['PHRAME_ADMIN_TEMPLATES_DIR'] ?? null,
+            $pathPrefix . '/templates/admin',
+        );
+        $adminAssetsDir = self::resolveOptionalDirectory(
+            $env['PHRAME_ADMIN_ASSETS_DIR'] ?? null,
+            $pathPrefix . '/assets/admin',
+        );
 
         $mcpAuditDefaultLimit = self::DEFAULT_MCP_AUDIT_LIMIT;
         if (isset($env['PHRAME_MCP_AUDIT_DEFAULT_LIMIT']) && trim($env['PHRAME_MCP_AUDIT_DEFAULT_LIMIT']) !== '') {
@@ -80,7 +98,21 @@ final readonly class AppConfig
             debug: $debug,
             mcpAuditDefaultLimit: $mcpAuditDefaultLimit,
             adminSecureCookie: $adminSecureCookie,
+            adminTemplatesDir: $adminTemplatesDir,
+            adminAssetsDir: $adminAssetsDir,
         );
+    }
+
+    private static function resolveOptionalDirectory(?string $envValue, string $defaultDirectory): ?string
+    {
+        if ($envValue !== null) {
+            $trimmed = trim($envValue);
+            if ($trimmed !== '') {
+                return $trimmed;
+            }
+        }
+
+        return is_dir($defaultDirectory) ? $defaultDirectory : null;
     }
 
     private static function normalizeRoot(string $projectRoot): string

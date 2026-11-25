@@ -185,6 +185,51 @@ curl -fsS -X POST http://127.0.0.1:8080/mcp \
 
 ---
 
+## Customizing the Admin Theme
+
+You can customize the Admin UI at `/admin` without modifying `vendor/` using three progressive tiers. Resolution precedence runs from **project overrides** (`templates/admin/`, `assets/admin/`) → **active Composer theme** (`AdminThemeInterface`) → **built-in `phramecms/admin` defaults** (`@admin_base`).
+
+### Tier 1: Tweaking Styles & Static Assets (`assets/admin/`)
+
+Create an `assets/admin/` directory in your project root (auto-detected on boot, or point `PHRAME_ADMIN_ASSETS_DIR` elsewhere):
+
+- **Override the default stylesheet**: drop `assets/admin/admin.css` to completely replace `/admin/assets/admin.css` (full stylesheet replacement; for additive `:root` token tweaks like `--admin-primary`, `--admin-sidebar-bg`, or `--admin-bg` without duplicating the built-in CSS, add `assets/admin/custom.css` and load it via Tier 2's `head_extra` block below).
+- **Add extra static assets**: drop additional allowlisted static files (`css`, `js`, `svg`, `png`, `jpg`, `jpeg`, `webp`, `ico`, `woff2`, `woff`) into `assets/admin/` to serve them at `/admin/assets/<filename>` (for example, `assets/admin/custom.css` or `assets/admin/logo.svg`) while keeping `admin.css` and `admin.js` falling back to the active theme or built-in defaults.
+
+### Tier 2: Overriding a Twig Template or Block (`templates/admin/`)
+
+Create a `templates/admin/` directory in your project root (auto-detected on boot, or set `PHRAME_ADMIN_TEMPLATES_DIR`) and drop only the templates you want to override. All other templates fall back cleanly to the active theme and built-in `phramecms/admin` templates.
+
+To customize individual blocks (`title`, `head_extra`, `brand`, `topbar_actions`, `content`, `scripts_extra`) without duplicating the entire layout, extend the built-in template via the `@admin_base` namespace — for example, `templates/admin/layout.html.twig`:
+
+```twig
+{% extends '@admin_base/layout.html.twig' %}
+
+{% block head_extra %}
+    <link rel="stylesheet" href="/admin/assets/custom.css">
+{% endblock %}
+```
+
+### Tier 3: Installing a Pluggable Composer Theme Package (`AdminThemeInterface`)
+
+Install a Composer theme package whose module registers a service implementing `PhrameCms\Admin\Contract\AdminThemeInterface` tagged with `AdminThemeInterface::SERVICE_TAG` (`phrame.admin_theme`), and pass its module to `AppBootstrap::boot($config, [new YourThemeModule()])`.
+
+Once registered, switch the active theme and brand name either:
+
+- **In the Admin UI**: open `/admin/appearance` to select an installed theme, set `brand_name`, preview the diff (`dry_run`), and save through `OperationBus`.
+- **In Git-tracked configuration**: set `config/sync/admin.settings.json`:
+
+```json
+{
+  "brand_name": "Acme CMS",
+  "theme": "acme_dark"
+}
+```
+
+Then apply it cleanly via `./bin/phrame op:run config.import --scopes=config.import`.
+
+---
+
 ## Configuration Sync Workflow
 
 PhrameCMS stores active configuration in the database (`DatabaseConfigStorage`) and syncs canonical, deterministically sorted JSON files with `config/sync/` (`FileConfigStorage`) so schema and site configuration can be reviewed in Git and deployed safely across environments.
@@ -215,6 +260,8 @@ Add `--json` to any command for structured JSON output, or `--actor-id=<admin-us
 | `PHRAME_CONFIG_SYNC_DIR` | `<project-root>/config/sync` | Canonical JSON configuration sync directory |
 | `PHRAME_DEBUG` | `0` | Enable detailed error diagnostics (`1`/`true` in local dev only; keep `0` in production) |
 | `PHRAME_ADMIN_SECURE_COOKIE` | `0` | Enforce the `Secure` attribute on `/admin` session cookies (`0` for local HTTP dev; set to `1` in HTTPS production) |
+| `PHRAME_ADMIN_TEMPLATES_DIR` | `<project-root>/templates/admin` *(when present)* | Optional project-level Admin Twig template override directory |
+| `PHRAME_ADMIN_ASSETS_DIR` | `<project-root>/assets/admin` *(when present)* | Optional project-level Admin static asset override directory |
 | `PHRAME_MCP_TOKEN` | *(unset)* | Scoped AI Agent Token used by `bin/phrame-mcp` when `--token` is not passed |
 | `PHRAME_MCP_AUDIT_DEFAULT_LIMIT` | `100` | Default entry limit returned by MCP audit resources |
 | `PHRAME_HTTP_PORT` | `8080` | Host port bound by `nginx` in `docker-dev/compose.yaml` |

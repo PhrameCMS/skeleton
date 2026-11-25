@@ -21,6 +21,8 @@ final class AppConfigTest extends TestCase
         self::assertFalse($config->debug);
         self::assertSame(100, $config->mcpAuditDefaultLimit);
         self::assertFalse($config->adminSecureCookie);
+        self::assertNull($config->adminTemplatesDir);
+        self::assertNull($config->adminAssetsDir);
     }
 
     public function testOverridesFromEnvironment(): void
@@ -31,6 +33,8 @@ final class AppConfigTest extends TestCase
             'PHRAME_DEBUG' => '1',
             'PHRAME_MCP_AUDIT_DEFAULT_LIMIT' => '250',
             'PHRAME_ADMIN_SECURE_COOKIE' => '1',
+            'PHRAME_ADMIN_TEMPLATES_DIR' => '  /etc/phrame/templates/admin  ',
+            'PHRAME_ADMIN_ASSETS_DIR' => '  /etc/phrame/assets/admin  ',
         ]);
 
         self::assertSame('/srv/phrame', $config->projectRoot);
@@ -39,6 +43,8 @@ final class AppConfigTest extends TestCase
         self::assertTrue($config->debug);
         self::assertSame(250, $config->mcpAuditDefaultLimit);
         self::assertTrue($config->adminSecureCookie);
+        self::assertSame('/etc/phrame/templates/admin', $config->adminTemplatesDir);
+        self::assertSame('/etc/phrame/assets/admin', $config->adminAssetsDir);
     }
 
     public function testBlankEnvironmentOverridesFallBackToDefaults(): void
@@ -49,6 +55,8 @@ final class AppConfigTest extends TestCase
             'PHRAME_DEBUG' => '',
             'PHRAME_MCP_AUDIT_DEFAULT_LIMIT' => '   ',
             'PHRAME_ADMIN_SECURE_COOKIE' => '',
+            'PHRAME_ADMIN_TEMPLATES_DIR' => '   ',
+            'PHRAME_ADMIN_ASSETS_DIR' => '',
         ]);
 
         self::assertSame('sqlite:/srv/phrame/var/phrame.sqlite', $config->dsn);
@@ -56,6 +64,43 @@ final class AppConfigTest extends TestCase
         self::assertFalse($config->debug);
         self::assertSame(100, $config->mcpAuditDefaultLimit);
         self::assertFalse($config->adminSecureCookie);
+        self::assertNull($config->adminTemplatesDir);
+        self::assertNull($config->adminAssetsDir);
+    }
+
+    public function testAutoDetectsExistingAdminOverrideDirectories(): void
+    {
+        $tempRoot = sys_get_temp_dir() . '/phrame-config-theme-' . bin2hex(random_bytes(8));
+        $templatesDir = $tempRoot . '/templates/admin';
+        $assetsDir = $tempRoot . '/assets/admin';
+        mkdir($templatesDir, 0o775, true);
+        mkdir($assetsDir, 0o775, true);
+
+        try {
+            $detected = AppConfig::fromEnvironment($tempRoot);
+            self::assertSame($templatesDir, $detected->adminTemplatesDir);
+            self::assertSame($assetsDir, $detected->adminAssetsDir);
+
+            $blankFallback = AppConfig::fromEnvironment($tempRoot, [
+                'PHRAME_ADMIN_TEMPLATES_DIR' => '   ',
+                'PHRAME_ADMIN_ASSETS_DIR' => '',
+            ]);
+            self::assertSame($templatesDir, $blankFallback->adminTemplatesDir);
+            self::assertSame($assetsDir, $blankFallback->adminAssetsDir);
+
+            $explicitOverride = AppConfig::fromEnvironment($tempRoot, [
+                'PHRAME_ADMIN_TEMPLATES_DIR' => '/custom/admin-templates',
+                'PHRAME_ADMIN_ASSETS_DIR' => '/custom/admin-assets',
+            ]);
+            self::assertSame('/custom/admin-templates', $explicitOverride->adminTemplatesDir);
+            self::assertSame('/custom/admin-assets', $explicitOverride->adminAssetsDir);
+        } finally {
+            rmdir($templatesDir);
+            rmdir($tempRoot . '/templates');
+            rmdir($assetsDir);
+            rmdir($tempRoot . '/assets');
+            rmdir($tempRoot);
+        }
     }
 
     /**
@@ -99,6 +144,22 @@ final class AppConfigTest extends TestCase
         self::assertFalse($config->debug);
         self::assertSame(AppConfig::DEFAULT_MCP_AUDIT_LIMIT, $config->mcpAuditDefaultLimit);
         self::assertFalse($config->adminSecureCookie);
+        self::assertNull($config->adminTemplatesDir);
+        self::assertNull($config->adminAssetsDir);
+    }
+
+    public function testConstructorPreservesExplicitAdminOverrideDirs(): void
+    {
+        $config = new AppConfig(
+            projectRoot: '/srv/phrame',
+            dsn: 'memory://',
+            configSyncDir: '/srv/phrame/config/sync',
+            adminTemplatesDir: '/srv/phrame/templates/admin',
+            adminAssetsDir: '/srv/phrame/assets/admin',
+        );
+
+        self::assertSame('/srv/phrame/templates/admin', $config->adminTemplatesDir);
+        self::assertSame('/srv/phrame/assets/admin', $config->adminAssetsDir);
     }
 
     public function testRejectsEmptyProjectRoot(): void
@@ -141,6 +202,18 @@ final class AppConfigTest extends TestCase
     {
         $this->expectException(InvalidArgumentException::class);
         new AppConfig(' ', 'memory://', '/srv/phrame/config/sync');
+    }
+
+    public function testConstructorRejectsEmptyAdminTemplatesDir(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        new AppConfig('/srv/phrame', 'memory://', '/srv/phrame/config/sync', adminTemplatesDir: '   ');
+    }
+
+    public function testConstructorRejectsEmptyAdminAssetsDir(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        new AppConfig('/srv/phrame', 'memory://', '/srv/phrame/config/sync', adminAssetsDir: '   ');
     }
 
     public function testRootSlashNormalization(): void
