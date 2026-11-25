@@ -1,0 +1,15 @@
+<label class="form-label" for="field_{{ field.name }}">
+    {{ field.label }}
+    {% if field.required %}<span class="form-required" aria-hidden="true">*</span>{% endif %}
+</label>
+<div class="fixture-money-widget" data-fixture-money-widget="1" data-widget-field="{{ field.name }}">
+    <input
+        class="form-input"
+        id="field_{{ field.name }}"
+        type="{{ field.input_type }}"
+        name="fields[{{ field.name }}]"
+        value="{{ field.value }}"
+        placeholder="19.99 USD"
+        {% if field.required %}required{% endif %}
+    >
+</div>

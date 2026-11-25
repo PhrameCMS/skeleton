@@ -1,0 +1,19 @@
+{% extends 'layout.html.twig' %}
+
+{% block content %}
+<section class="card" data-fixture-mod-page="1">
+    <h2>Fixture Module Notes</h2>
+    <p class="text-muted">Rendered from <code>@fixture_mod/page.html.twig</code> via <code>AdminResponder::renderPage()</code>.</p>
+    {% if notes is empty %}
+        <p>No fixture notes recorded yet.</p>
+    {% else %}
+        <ul data-fixture-notes-list>
+            {% for note in notes %}
+                <li data-note-slug="{{ note.slug }}">
+                    <strong>{{ note.slug }}</strong> ({{ note.source }}): {{ note.body }}
+                </li>
+            {% endfor %}
+        </ul>
+    {% endif %}
+</section>
+{% endblock %}
