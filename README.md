@@ -5,9 +5,10 @@ Runnable PHP 8.5 starter project template for **PhrameCMS** (`composer create-pr
 Requires the [`phramecms/cms`](https://git.itsup.dk/PhrameCMS/cms) metapackage (bundling `core` and all 10 official modules) and provides thin, production-safe entrypoints to run a live PhrameCMS instance:
 
 - `public/index.php` — PSR-7/PSR-15 HTTP SAPI entrypoint (Admin UI at `/admin`, Headless REST API, OpenAPI 3.1, Streamable HTTP MCP)
-- `bin/phrame` — Structured CLI binary (`site:install`, `modules:list`, `op:list`, `op:describe`, `op:run`, `--json`)
+- `bin/phrame` — Structured CLI binary (`site:install`, `schema:install`, `modules:list`, `op:list`, `op:describe`, `op:run`, `--json`)
 - `bin/phrame-mcp` — Deny-by-default authenticated Stdio MCP server for local AI agents
 - `bin/dev` & `docker-dev/` — Optional local-development-only Docker Compose setup (`nginx` + `php:8.5-fpm-alpine`) with selectable database backend overlays (safe to delete if unused)
+- `config/modules.php` — Declarative project-local module registry (auto-loaded across HTTP, CLI, and MCP)
 - `config/sync/` — Git-tracked canonical JSON configuration sync directory
 
 ---
@@ -244,7 +245,7 @@ To customize individual blocks (`title`, `head_extra`, `brand`, `topbar_actions`
 
 ### Tier 3: Installing a Pluggable Composer Theme Package (`AdminThemeInterface`)
 
-Install a Composer theme package whose module registers a service implementing `PhrameCms\Admin\Contract\AdminThemeInterface` tagged with `AdminThemeInterface::SERVICE_TAG` (`phrame.admin_theme`), and pass its module to `AppBootstrap::boot($config, [new YourThemeModule()])`.
+Install a Composer theme package whose module registers a service implementing `PhrameCms\Admin\Contract\AdminThemeInterface` tagged with `AdminThemeInterface::SERVICE_TAG` (`phrame.admin_theme`). If the package declares `extra.phramecms.modules` in its `composer.json`, it is discovered automatically; otherwise register it in `config/modules.php` (or pass it to `AppBootstrap::boot($config, [new YourThemeModule()])`).
 
 Once registered, switch the active theme and brand name either:
 
@@ -259,6 +260,57 @@ Once registered, switch the active theme and brand name either:
 ```
 
 Then apply it cleanly via `./bin/phrame op:run config.import --scopes=config.import`.
+
+---
+
+## Adding Custom Modules & Installing Schemas
+
+You can add custom project modules or third-party Composer modules without editing `AppBootstrap.php`, `public/index.php`, `bin/phrame`, or `bin/phrame-mcp`:
+
+### 1. Project-local modules (`config/modules.php`)
+
+Register `PhrameCms\Core\Contract\ModuleInterface` class-strings (zero-argument constructors) or configured instances in `config/modules.php`:
+
+```php
+<?php
+
+declare(strict_types=1);
+
+return [
+    App\Module\BlogModule::class,
+    new App\Module\CustomModule(featureFlag: true),
+];
+```
+
+### 2. Composer package auto-discovery (`extra.phramecms.modules`)
+
+Installed Composer packages that declare `extra.phramecms.modules` in their `composer.json` are discovered automatically from `vendor/composer/installed.json`:
+
+```json
+{
+  "extra": {
+    "phramecms": {
+      "modules": [
+        "Vendor\\Pkg\\MyModule"
+      ]
+    }
+  }
+}
+```
+
+Set `PHRAME_DISCOVER_COMPOSER_MODULES=0` in `.env` (or the process environment) to disable automatic Composer module discovery. To override a Composer-discovered module with custom constructor arguments, instantiate it directly in `config/modules.php`.
+
+### 3. Installing custom module database schemas
+
+Modules that register a `PhrameCms\Database\Contract\SchemaInstallerInterface` service tagged with `SchemaInstallerInterface::SERVICE_TAG` (`phrame.schema_installer`) are installed automatically by both `./bin/phrame site:install` and `./bin/phrame schema:install`.
+
+To idempotently install tables for newly added modules on an existing site without touching admin users or agent tokens:
+
+```bash
+./bin/phrame schema:install
+# Or machine-readable output:
+./bin/phrame schema:install --json
+```
 
 ---
 
@@ -291,6 +343,7 @@ Add `--json` to any command for structured JSON output, or `--actor-id=<admin-us
 | `PHRAME_DSN` | `sqlite:<project-root>/var/phrame.sqlite` | Database DSN (`sqlite:...`, `pgsql://...`, `mysql://...`, `memory://`) |
 | `PHRAME_CONFIG_SYNC_DIR` | `<project-root>/config/sync` | Canonical JSON configuration sync directory |
 | `PHRAME_DEBUG` | `0` | Enable detailed error diagnostics (`1`/`true` in local dev only; keep `0` in production) |
+| `PHRAME_DISCOVER_COMPOSER_MODULES` | `1` | Automatically discover installed Composer packages declaring `extra.phramecms.modules` (`0`/`false` to disable) |
 | `PHRAME_ADMIN_SECURE_COOKIE` | `0` | Enforce the `Secure` attribute on `/admin` session cookies (`0` for local HTTP dev; set to `1` in HTTPS production) |
 | `PHRAME_ADMIN_TEMPLATES_DIR` | `<project-root>/templates/admin` *(when present)* | Optional project-level Admin Twig template override directory |
 | `PHRAME_ADMIN_ASSETS_DIR` | `<project-root>/assets/admin` *(when present)* | Optional project-level Admin static asset override directory |

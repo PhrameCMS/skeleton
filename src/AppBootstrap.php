@@ -33,7 +33,9 @@ use RuntimeException;
 final class AppBootstrap
 {
     /**
-     * Boots the PhrameCMS Kernel with all 10 official modules plus any project-specific modules.
+     * Boots the PhrameCMS Kernel with all 10 official modules, AppModule,
+     * declaratively discovered modules (Composer `extra.phramecms.modules` and
+     * `config/modules.php`), plus any explicit `$extraModules`.
      *
      * @param list<ModuleInterface> $extraModules
      */
@@ -41,7 +43,7 @@ final class AppBootstrap
     {
         self::ensureSqliteParentDirectory($config->dsn);
 
-        $modules = [
+        $builtInModules = [
             new DatabaseModule($config->dsn),
             new ConfigModule(
                 storage: static fn(ContainerInterface $container): ConfigStorageInterface => new DatabaseConfigStorage(
@@ -68,8 +70,9 @@ final class AppBootstrap
                 assetsOverrideDir: $config->adminAssetsDir,
             ),
             new AppModule(),
-            ...$extraModules,
         ];
+
+        $modules = ModuleDiscovery::discover($config, $builtInModules, $extraModules);
 
         $kernel = new Kernel($modules);
         $kernel->boot();

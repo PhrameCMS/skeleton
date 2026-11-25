@@ -124,6 +124,33 @@ final class EndToEndSmokeTest extends TestCase
         self::assertContains('phrame.cli', $names);
     }
 
+    public function testBinPhrameSchemaInstallJsonWorksOnMemory(): void
+    {
+        $root = dirname(__DIR__);
+        $process = new Process(
+            command: [PHP_BINARY, $root . '/bin/phrame', 'schema:install', '--json'],
+            cwd: $root,
+            env: [
+                'PHRAME_DSN' => 'memory://',
+                'PHRAME_CONFIG_SYNC_DIR' => $this->tempDir . '/config/sync',
+            ],
+        );
+        $process->run();
+
+        self::assertSame(0, $process->getExitCode(), $process->getErrorOutput());
+        self::assertSame('', $process->getErrorOutput());
+        $payload = json_decode($process->getOutput(), true, 512, JSON_THROW_ON_ERROR);
+        self::assertIsArray($payload);
+        self::assertTrue($payload['ok']);
+        self::assertIsArray($payload['installers']);
+        self::assertContains('phrame.config', $payload['installers']);
+        self::assertContains('phrame.user', $payload['installers']);
+        self::assertContains('phrame.entity', $payload['installers']);
+        self::assertContains('phrame.proposal', $payload['installers']);
+        self::assertIsArray($payload['tables']);
+        self::assertContains('phrame_proposals', $payload['tables']);
+    }
+
     public function testHttpKernelOpenApiEndpointWorksOnMemory(): void
     {
         $kernel = AppBootstrap::boot(new AppConfig(

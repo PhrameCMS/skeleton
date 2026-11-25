@@ -13,6 +13,7 @@ $finder = Finder::create()
         __DIR__ . '/public',
     ])
     ->append([
+        __DIR__ . '/config/modules.php',
         __DIR__ . '/bin/phrame',
         __DIR__ . '/bin/phrame-mcp',
         __FILE__,

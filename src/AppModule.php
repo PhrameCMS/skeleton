@@ -4,21 +4,15 @@ declare(strict_types=1);
 
 namespace App;
 
+use App\Command\SchemaInstallCommand;
 use App\Command\SiteInstallCommand;
 use PhrameCms\Cli\CliApplication;
-use PhrameCms\Config\ConfigModule;
-use PhrameCms\Config\Contract\ConfigStorageInterface;
-use PhrameCms\Config\Contract\SnapshotStoreInterface;
 use PhrameCms\Core\Contract\ContainerBuilderInterface;
 use PhrameCms\Core\Contract\ModuleInterface;
 use PhrameCms\Database\DatabaseModule;
-use PhrameCms\Entity\EntityModule;
-use PhrameCms\Entity\Storage\EntitySchemaInstaller;
-use PhrameCms\Proposal\ProposalModule;
-use PhrameCms\Proposal\Storage\ProposalSchemaInstaller;
+use PhrameCms\Database\Schema\SchemaInstallRunner;
 use PhrameCms\User\Contract\RoleRepositoryInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
-use PhrameCms\User\Schema\UserSchemaInstaller;
 use PhrameCms\User\Security\AgentTokenManager;
 use PhrameCms\User\UserModule;
 use Psr\Clock\ClockInterface;
@@ -44,10 +38,7 @@ final readonly class AppModule implements ModuleInterface
     {
         return [
             DatabaseModule::NAME,
-            ConfigModule::NAME,
             UserModule::NAME,
-            EntityModule::NAME,
-            ProposalModule::NAME,
             'phrame.cli',
         ];
     }
@@ -57,15 +48,19 @@ final readonly class AppModule implements ModuleInterface
         $builder->singleton(
             SiteInstallCommand::class,
             static fn(ContainerInterface $container): SiteInstallCommand => new SiteInstallCommand(
-                configStorage: self::resolveTyped($container, ConfigStorageInterface::class),
-                snapshotStore: self::resolveTyped($container, SnapshotStoreInterface::class),
-                userSchemaInstaller: self::resolveTyped($container, UserSchemaInstaller::class),
-                entitySchemaInstaller: self::resolveTyped($container, EntitySchemaInstaller::class),
-                proposalSchemaInstaller: self::resolveTyped($container, ProposalSchemaInstaller::class),
+                schemaInstallRunner: self::resolveTyped($container, SchemaInstallRunner::class),
                 roles: self::resolveTyped($container, RoleRepositoryInterface::class),
                 users: self::resolveTyped($container, UserRepositoryInterface::class),
                 agentTokenManager: self::resolveTyped($container, AgentTokenManager::class),
                 clock: self::resolveTyped($container, ClockInterface::class),
+            ),
+            [CliApplication::COMMAND_TAG],
+        );
+
+        $builder->singleton(
+            SchemaInstallCommand::class,
+            static fn(ContainerInterface $container): SchemaInstallCommand => new SchemaInstallCommand(
+                schemaInstallRunner: self::resolveTyped($container, SchemaInstallRunner::class),
             ),
             [CliApplication::COMMAND_TAG],
         );

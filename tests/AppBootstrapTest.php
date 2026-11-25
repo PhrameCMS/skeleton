@@ -7,6 +7,7 @@ namespace App\Tests;
 use App\AppBootstrap;
 use App\AppConfig;
 use App\AppModule;
+use App\Tests\Fixtures\FullStackCustomModule;
 use Nyholm\Psr7\ServerRequest;
 use PhrameCms\Admin\Contract\TemplateRendererInterface;
 use PhrameCms\Admin\Http\AdminResponder;
@@ -582,12 +583,162 @@ final class AppBootstrapTest extends TestCase
         self::assertSame('phrame.app', $module->name());
         self::assertSame([
             'phrame.database',
-            'phrame.config',
             'phrame.user',
-            'phrame.entity',
-            'phrame.proposal',
             'phrame.cli',
         ], $module->dependencies());
+    }
+
+    public function testDiscoversCustomModuleFromConfigModulesAcrossHttpCliAndMcp(): void
+    {
+        mkdir($this->tempDir . '/config', 0o775, true);
+        file_put_contents(
+            $this->tempDir . '/config/modules.php',
+            sprintf("<?php\n\ndeclare(strict_types=1);\n\nreturn [new \\%s('from-config')];\n", FullStackCustomModule::class),
+        );
+
+        $config = AppConfig::fromEnvironment($this->tempDir, ['PHRAME_DSN' => 'memory://']);
+        $kernel = AppBootstrap::boot($config);
+        $container = $kernel->container();
+
+        self::assertCount(12, $kernel->modules());
+        self::assertSame('from-config', $container->get('acme.widgets.greeting'));
+
+        // CLI command + site:install custom schema registered automatically
+        $cli = $container->get(CliApplication::class);
+        self::assertInstanceOf(CliApplication::class, $cli);
+        $pingPayload = $this->runCliJson($cli, [FullStackCustomModule::CLI_COMMAND]);
+        self::assertSame(['module' => FullStackCustomModule::NAME, 'greeting' => 'from-config'], $pingPayload);
+
+        $installPayload = $this->runSiteInstallJson($cli, [
+            '--admin-password=WidgetAdmin123!',
+            '--issue-agent-token',
+            '--agent-name=widget-bot',
+            '--agent-scopes=widgets.read',
+        ]);
+        self::assertIsArray($installPayload['schemas_installed']);
+        self::assertContains(FullStackCustomModule::TABLE_NAME, $installPayload['schemas_installed']);
+        self::assertIsArray($installPayload['agent_token']);
+        self::assertIsString($installPayload['agent_token']['plaintext_token']);
+        $token = $installPayload['agent_token']['plaintext_token'];
+
+        $connection = $container->get(ConnectionInterface::class);
+        self::assertInstanceOf(ConnectionInterface::class, $connection);
+        self::assertTrue($connection->schema()->hasTable(FullStackCustomModule::TABLE_NAME));
+
+        // HTTP route registered automatically (and respects deny-by-default Bearer auth)
+        $httpKernel = $container->get(HttpKernel::class);
+        self::assertInstanceOf(HttpKernel::class, $httpKernel);
+        $unauthResponse = $httpKernel->handle(new ServerRequest('GET', FullStackCustomModule::ROUTE_PATH));
+        self::assertSame(401, $unauthResponse->getStatusCode());
+
+        $httpResponse = $httpKernel->handle(
+            (new ServerRequest('GET', FullStackCustomModule::ROUTE_PATH))
+                ->withHeader('Authorization', 'Bearer ' . $token),
+        );
+        self::assertSame(200, $httpResponse->getStatusCode());
+        $httpPayload = json_decode((string) $httpResponse->getBody(), true, 512, JSON_THROW_ON_ERROR);
+        self::assertSame(['module' => FullStackCustomModule::NAME, 'greeting' => 'from-config'], $httpPayload);
+
+        // MCP tool registered automatically and callable by scoped agent
+        $authenticator = $container->get(TokenAuthenticatorInterface::class);
+        $mcpServer = $container->get(McpServerInterface::class);
+        self::assertInstanceOf(TokenAuthenticatorInterface::class, $authenticator);
+        self::assertInstanceOf(McpServerInterface::class, $mcpServer);
+
+        $actor = $authenticator->authenticate($token);
+        $toolsResponse = $mcpServer->handle(new JsonRpcRequest(JsonRpcRequest::VERSION, 'tools/list', [], 1), $actor);
+        self::assertNotNull($toolsResponse);
+        self::assertFalse($toolsResponse->isError());
+        self::assertIsArray($toolsResponse->result);
+        self::assertIsArray($toolsResponse->result['tools']);
+        self::assertContains(FullStackCustomModule::OPERATION_NAME, array_column($toolsResponse->result['tools'], 'name'));
+
+        $callResponse = $mcpServer->handle(
+            new JsonRpcRequest(
+                JsonRpcRequest::VERSION,
+                'tools/call',
+                ['name' => FullStackCustomModule::OPERATION_NAME, 'arguments' => []],
+                2,
+            ),
+            $actor,
+        );
+        self::assertNotNull($callResponse);
+        self::assertFalse($callResponse->isError());
+        self::assertIsArray($callResponse->result);
+        self::assertIsArray($callResponse->result['content'] ?? null);
+        self::assertIsArray($callResponse->result['content'][0] ?? null);
+        self::assertIsString($callResponse->result['content'][0]['text'] ?? null);
+        self::assertStringContainsString('from-config', $callResponse->result['content'][0]['text']);
+    }
+
+    public function testDiscoversCustomModuleFromComposerExtraAndRespectsDisableFlag(): void
+    {
+        mkdir($this->tempDir . '/vendor/composer', 0o775, true);
+        file_put_contents(
+            $this->tempDir . '/vendor/composer/installed.json',
+            json_encode([
+                'packages' => [
+                    [
+                        'name' => 'acme/widgets',
+                        'extra' => [
+                            'phramecms' => [
+                                'modules' => [FullStackCustomModule::class],
+                            ],
+                        ],
+                    ],
+                ],
+            ], JSON_THROW_ON_ERROR),
+        );
+
+        // Enabled by default
+        $enabledConfig = AppConfig::fromEnvironment($this->tempDir, ['PHRAME_DSN' => 'memory://']);
+        self::assertTrue($enabledConfig->discoverComposerModules);
+        $enabledKernel = AppBootstrap::boot($enabledConfig);
+        self::assertCount(12, $enabledKernel->modules());
+        self::assertSame('hello', $enabledKernel->container()->get('acme.widgets.greeting'));
+
+        // Disabled via PHRAME_DISCOVER_COMPOSER_MODULES=0
+        $disabledConfig = AppConfig::fromEnvironment($this->tempDir, [
+            'PHRAME_DSN' => 'memory://',
+            'PHRAME_DISCOVER_COMPOSER_MODULES' => '0',
+        ]);
+        self::assertFalse($disabledConfig->discoverComposerModules);
+        $disabledKernel = AppBootstrap::boot($disabledConfig);
+        self::assertCount(11, $disabledKernel->modules());
+        self::assertFalse($disabledKernel->container()->has('acme.widgets.greeting'));
+    }
+
+    /**
+     * @param list<string> $args
+     *
+     * @return array<string, mixed>
+     */
+    private function runCliJson(CliApplication $cli, array $args): array
+    {
+        $stdout = fopen('php://memory', 'wb+');
+        $stderr = fopen('php://memory', 'wb+');
+        self::assertIsResource($stdout);
+        self::assertIsResource($stderr);
+
+        try {
+            $exitCode = $cli->run(['bin/phrame', ...$args, '--json'], $stdout, $stderr);
+            self::assertSame(ExitCode::Ok, $exitCode);
+            rewind($stdout);
+            $raw = stream_get_contents($stdout);
+            self::assertIsString($raw);
+            $decoded = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
+            self::assertIsArray($decoded);
+
+            $result = [];
+            foreach ($decoded as $key => $value) {
+                $result[(string) $key] = $value;
+            }
+
+            return $result;
+        } finally {
+            fclose($stdout);
+            fclose($stderr);
+        }
     }
 
     private function runSiteInstall(CliApplication $cli, string $password): void

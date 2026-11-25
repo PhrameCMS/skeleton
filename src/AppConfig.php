@@ -22,6 +22,7 @@ final readonly class AppConfig
         public bool $adminSecureCookie = false,
         public ?string $adminTemplatesDir = null,
         public ?string $adminAssetsDir = null,
+        public bool $discoverComposerModules = true,
     ) {
         if (trim($this->projectRoot) === '') {
             throw new InvalidArgumentException('Project root path cannot be empty.');
@@ -69,6 +70,7 @@ final readonly class AppConfig
 
         $debug = self::parseBool($env['PHRAME_DEBUG'] ?? null);
         $adminSecureCookie = self::parseBool($env['PHRAME_ADMIN_SECURE_COOKIE'] ?? null);
+        $discoverComposerModules = self::parseBool($env['PHRAME_DISCOVER_COMPOSER_MODULES'] ?? null, default: true);
         $adminTemplatesDir = self::resolveOptionalDirectory(
             $env['PHRAME_ADMIN_TEMPLATES_DIR'] ?? null,
             $pathPrefix . '/templates/admin',
@@ -100,6 +102,7 @@ final readonly class AppConfig
             adminSecureCookie: $adminSecureCookie,
             adminTemplatesDir: $adminTemplatesDir,
             adminAssetsDir: $adminAssetsDir,
+            discoverComposerModules: $discoverComposerModules,
         );
     }
 
@@ -134,12 +137,25 @@ final readonly class AppConfig
         return $normalized;
     }
 
-    private static function parseBool(?string $value): bool
+    private static function parseBool(?string $value, bool $default = false): bool
     {
         if ($value === null) {
+            return $default;
+        }
+
+        $normalized = strtolower(trim($value));
+        if ($normalized === '') {
+            return $default;
+        }
+
+        if (in_array($normalized, ['1', 'true', 'yes', 'on'], true)) {
+            return true;
+        }
+
+        if (in_array($normalized, ['0', 'false', 'no', 'off'], true)) {
             return false;
         }
 
-        return in_array(strtolower(trim($value)), ['1', 'true', 'yes', 'on'], true);
+        return $default;
     }
 }

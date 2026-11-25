@@ -9,6 +9,7 @@ parameters:
     paths:
         - src
         - tests
+        - config/modules.php
         - public/index.php
         - bin/phrame
         - bin/phrame-mcp

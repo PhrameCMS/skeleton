@@ -10,20 +10,15 @@ use PhrameCms\Cli\Input\ArgumentDefinition;
 use PhrameCms\Cli\Input\CliInput;
 use PhrameCms\Cli\Input\OptionDefinition;
 use PhrameCms\Cli\Output\CliOutputInterface;
-use PhrameCms\Config\Contract\ConfigStorageInterface;
-use PhrameCms\Config\Contract\SnapshotStoreInterface;
-use PhrameCms\Config\Storage\DatabaseConfigStorage;
-use PhrameCms\Config\Storage\DatabaseSnapshotStore;
 use PhrameCms\Core\Exception\ValidationException;
 use PhrameCms\Core\Schema\ValidationError;
 use PhrameCms\Core\Schema\ValidationResult;
-use PhrameCms\Entity\Storage\EntitySchemaInstaller;
-use PhrameCms\Proposal\Storage\ProposalSchemaInstaller;
+use PhrameCms\Database\Schema\SchemaInstallReport;
+use PhrameCms\Database\Schema\SchemaInstallRunner;
 use PhrameCms\User\Contract\RoleRepositoryInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
 use PhrameCms\User\Model\Role;
 use PhrameCms\User\Model\User;
-use PhrameCms\User\Schema\UserSchemaInstaller;
 use PhrameCms\User\Security\AgentTokenManager;
 use Psr\Clock\ClockInterface;
 use SensitiveParameter;
@@ -39,11 +34,7 @@ final readonly class SiteInstallCommand implements CommandInterface
     public const string DEFAULT_AGENT_SCOPES = '*';
 
     public function __construct(
-        private ConfigStorageInterface $configStorage,
-        private SnapshotStoreInterface $snapshotStore,
-        private UserSchemaInstaller $userSchemaInstaller,
-        private EntitySchemaInstaller $entitySchemaInstaller,
-        private ProposalSchemaInstaller $proposalSchemaInstaller,
+        private SchemaInstallRunner $schemaInstallRunner,
         private RoleRepositoryInterface $roles,
         private UserRepositoryInterface $users,
         private AgentTokenManager $agentTokenManager,
@@ -125,7 +116,8 @@ final readonly class SiteInstallCommand implements CommandInterface
         $agentName = self::resolveRequiredStringOption($input, 'agent-name', self::DEFAULT_AGENT_NAME, 'Agent token name cannot be empty.');
         $agentScopes = self::resolveScopesOption($input);
 
-        $schemasInstalled = $this->installSchemas();
+        $schemaReport = $this->installSchemas();
+        $schemasInstalled = $schemaReport->tables;
         $adminRole = $this->ensureAdminRole();
         [$adminUser, $adminCreated, $generatedPassword] = $this->ensureAdminUser(
             username: $adminUsername,
@@ -156,6 +148,8 @@ final readonly class SiteInstallCommand implements CommandInterface
             $payload = [
                 'ok' => true,
                 'schemas_installed' => $schemasInstalled,
+                'schema_installers' => $schemaReport->installers,
+                'tables_by_installer' => $schemaReport->tablesByInstaller,
                 'admin_created' => $adminCreated,
                 'admin_user' => $adminUser->toArray(),
             ];
@@ -176,7 +170,8 @@ final readonly class SiteInstallCommand implements CommandInterface
         $output->writeln('PhrameCMS installation complete.');
 
         $rows = [
-            ['Schemas installed', implode(', ', $schemasInstalled)],
+            ['Schema installers', $schemaReport->installers === [] ? '-' : implode(', ', $schemaReport->installers)],
+            ['Schemas installed', $schemasInstalled === [] ? '-' : implode(', ', $schemasInstalled)],
             ['Admin role', sprintf('%s (%s)', $adminRole->name, $adminRole->id)],
             [
                 'Admin user',
@@ -199,39 +194,9 @@ final readonly class SiteInstallCommand implements CommandInterface
         return ExitCode::Ok;
     }
 
-    /**
-     * @return list<string>
-     */
-    private function installSchemas(): array
+    private function installSchemas(): SchemaInstallReport
     {
-        $installed = [];
-
-        if ($this->configStorage instanceof DatabaseConfigStorage) {
-            $this->configStorage->ensureSchema();
-            $installed[] = DatabaseConfigStorage::DEFAULT_TABLE;
-        }
-
-        if ($this->snapshotStore instanceof DatabaseSnapshotStore) {
-            $this->snapshotStore->ensureSchema();
-            $installed[] = DatabaseSnapshotStore::DEFAULT_TABLE;
-        }
-
-        $this->userSchemaInstaller->install();
-        $installed[] = UserSchemaInstaller::TABLE_USERS;
-        $installed[] = UserSchemaInstaller::TABLE_ROLES;
-        $installed[] = UserSchemaInstaller::TABLE_USER_ROLES;
-        $installed[] = UserSchemaInstaller::TABLE_AGENT_TOKENS;
-        $installed[] = UserSchemaInstaller::TABLE_AUDIT_LOG;
-        $installed[] = UserSchemaInstaller::TABLE_SESSIONS;
-
-        $this->entitySchemaInstaller->install();
-        $installed[] = $this->entitySchemaInstaller->entitiesTable();
-        $installed[] = $this->entitySchemaInstaller->revisionsTable();
-
-        $this->proposalSchemaInstaller->install();
-        $installed[] = $this->proposalSchemaInstaller->tableName();
-
-        return $installed;
+        return $this->schemaInstallRunner->installAll();
     }
 
     private function ensureAdminRole(): Role

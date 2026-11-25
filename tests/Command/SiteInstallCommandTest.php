@@ -7,15 +7,18 @@ namespace App\Tests\Command;
 use App\AppBootstrap;
 use App\AppConfig;
 use App\Command\SiteInstallCommand;
+use App\Tests\Fixtures\FullStackCustomModule;
 use PhrameCms\Cli\CliApplication;
 use PhrameCms\Cli\ExitCode;
 use PhrameCms\Cli\Input\CliInput;
 use PhrameCms\Cli\Output\CliOutputInterface;
+use PhrameCms\Config\Storage\ConfigDatabaseSchemaInstaller;
 use PhrameCms\Config\Storage\InMemoryConfigStorage;
 use PhrameCms\Config\Storage\InMemorySnapshotStore;
 use PhrameCms\Core\Clock\SystemClock;
 use PhrameCms\Database\Contract\ConnectionInterface;
 use PhrameCms\Database\Driver\InMemoryConnection;
+use PhrameCms\Database\Schema\SchemaInstallRunner;
 use PhrameCms\Entity\Storage\EntitySchemaInstaller;
 use PhrameCms\Proposal\Storage\ProposalSchemaInstaller;
 use PhrameCms\User\Contract\RoleRepositoryInterface;
@@ -44,6 +47,8 @@ final class SiteInstallCommandTest extends TestCase
         'phrame_sessions',
         'phrame_entities',
         'phrame_entity_revisions',
+        'phrame_entity_references',
+        'phrame_entity_field_index',
         'phrame_proposals',
     ];
 
@@ -98,6 +103,12 @@ final class SiteInstallCommandTest extends TestCase
         $payload = $this->decodeJson($stdout);
         self::assertTrue($payload['ok']);
         self::assertSame(self::EXPECTED_TABLES, $payload['schemas_installed']);
+        self::assertSame(
+            ['phrame.config', 'phrame.user', 'phrame.entity', 'phrame.proposal'],
+            $payload['schema_installers'],
+        );
+        self::assertIsArray($payload['tables_by_installer']);
+        self::assertSame(['phrame_proposals'], $payload['tables_by_installer']['phrame.proposal'] ?? null);
         self::assertTrue($payload['admin_created']);
         self::assertIsArray($payload['admin_user']);
         self::assertSame('admin', $payload['admin_user']['username']);
@@ -400,12 +411,18 @@ final class SiteInstallCommandTest extends TestCase
         $proposalSchemaInstaller = new ProposalSchemaInstaller($proposalConnection);
         self::assertFalse($proposalConnection->schema()->hasTable('phrame_proposals'));
 
+        $runner = new SchemaInstallRunner([
+            new ConfigDatabaseSchemaInstaller(
+                new InMemoryConfigStorage(),
+                new InMemorySnapshotStore(),
+            ),
+            $userSchemaInstaller,
+            $entitySchemaInstaller,
+            $proposalSchemaInstaller,
+        ]);
+
         $command = new SiteInstallCommand(
-            configStorage: new InMemoryConfigStorage(),
-            snapshotStore: new InMemorySnapshotStore(),
-            userSchemaInstaller: $userSchemaInstaller,
-            entitySchemaInstaller: $entitySchemaInstaller,
-            proposalSchemaInstaller: $proposalSchemaInstaller,
+            schemaInstallRunner: $runner,
             roles: $roles,
             users: $users,
             agentTokenManager: $agentTokenManager,
@@ -451,9 +468,50 @@ final class SiteInstallCommandTest extends TestCase
             'phrame_sessions',
             'phrame_entities',
             'phrame_entity_revisions',
+            'phrame_entity_references',
+            'phrame_entity_field_index',
             'phrame_proposals',
         ], $capturedJson['schemas_installed']);
         self::assertTrue($proposalConnection->schema()->hasTable('phrame_proposals'));
+    }
+
+    public function testInstallsAndReportsCustomSchemaInstallerModuleInJsonAndTableOutput(): void
+    {
+        $kernel = AppBootstrap::boot(
+            new AppConfig(
+                projectRoot: $this->tempDir,
+                dsn: 'memory://',
+                configSyncDir: $this->tempDir . '/config/sync',
+            ),
+            extraModules: [new FullStackCustomModule()],
+        );
+        $container = $kernel->container();
+        $cli = $container->get(CliApplication::class);
+        $connection = $container->get(ConnectionInterface::class);
+        self::assertInstanceOf(CliApplication::class, $cli);
+        self::assertInstanceOf(ConnectionInterface::class, $connection);
+
+        self::assertFalse($connection->schema()->hasTable(FullStackCustomModule::TABLE_NAME));
+
+        [$jsonExit, $jsonStdout, $jsonStderr] = $this->runCli($cli, ['bin/phrame', 'site:install', '--json']);
+        self::assertSame(ExitCode::Ok, $jsonExit);
+        self::assertSame('', $jsonStderr);
+        self::assertTrue($connection->schema()->hasTable(FullStackCustomModule::TABLE_NAME));
+
+        $payload = $this->decodeJson($jsonStdout);
+        self::assertIsArray($payload['schemas_installed']);
+        self::assertContains(FullStackCustomModule::TABLE_NAME, $payload['schemas_installed']);
+        self::assertIsArray($payload['schema_installers']);
+        self::assertContains(FullStackCustomModule::NAME, $payload['schema_installers']);
+        self::assertIsArray($payload['tables_by_installer']);
+        self::assertSame([FullStackCustomModule::TABLE_NAME], $payload['tables_by_installer'][FullStackCustomModule::NAME] ?? null);
+
+        [$tableExit, $tableStdout, $tableStderr] = $this->runCli($cli, ['bin/phrame', 'site:install']);
+        self::assertSame(ExitCode::Ok, $tableExit);
+        self::assertSame('', $tableStderr);
+        self::assertStringContainsString('Schema installers', $tableStdout);
+        self::assertStringContainsString(FullStackCustomModule::NAME, $tableStdout);
+        self::assertStringContainsString(FullStackCustomModule::TABLE_NAME, $tableStdout);
     }
 
     public function testSiteInstallCommandHasZeroSymfonyConsoleImports(): void

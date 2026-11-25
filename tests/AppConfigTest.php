@@ -23,6 +23,7 @@ final class AppConfigTest extends TestCase
         self::assertFalse($config->adminSecureCookie);
         self::assertNull($config->adminTemplatesDir);
         self::assertNull($config->adminAssetsDir);
+        self::assertTrue($config->discoverComposerModules);
     }
 
     public function testOverridesFromEnvironment(): void
@@ -35,6 +36,7 @@ final class AppConfigTest extends TestCase
             'PHRAME_ADMIN_SECURE_COOKIE' => '1',
             'PHRAME_ADMIN_TEMPLATES_DIR' => '  /etc/phrame/templates/admin  ',
             'PHRAME_ADMIN_ASSETS_DIR' => '  /etc/phrame/assets/admin  ',
+            'PHRAME_DISCOVER_COMPOSER_MODULES' => '0',
         ]);
 
         self::assertSame('/srv/phrame', $config->projectRoot);
@@ -45,6 +47,7 @@ final class AppConfigTest extends TestCase
         self::assertTrue($config->adminSecureCookie);
         self::assertSame('/etc/phrame/templates/admin', $config->adminTemplatesDir);
         self::assertSame('/etc/phrame/assets/admin', $config->adminAssetsDir);
+        self::assertFalse($config->discoverComposerModules);
     }
 
     public function testBlankEnvironmentOverridesFallBackToDefaults(): void
@@ -57,6 +60,7 @@ final class AppConfigTest extends TestCase
             'PHRAME_ADMIN_SECURE_COOKIE' => '',
             'PHRAME_ADMIN_TEMPLATES_DIR' => '   ',
             'PHRAME_ADMIN_ASSETS_DIR' => '',
+            'PHRAME_DISCOVER_COMPOSER_MODULES' => '   ',
         ]);
 
         self::assertSame('sqlite:/srv/phrame/var/phrame.sqlite', $config->dsn);
@@ -66,6 +70,7 @@ final class AppConfigTest extends TestCase
         self::assertFalse($config->adminSecureCookie);
         self::assertNull($config->adminTemplatesDir);
         self::assertNull($config->adminAssetsDir);
+        self::assertTrue($config->discoverComposerModules);
     }
 
     public function testAutoDetectsExistingAdminOverrideDirectories(): void
@@ -137,6 +142,33 @@ final class AppConfigTest extends TestCase
         self::assertSame($expected, $config->adminSecureCookie);
     }
 
+    /**
+     * @return iterable<string, array{string, bool}>
+     */
+    public static function discoverComposerModulesFlagProvider(): iterable
+    {
+        yield 'numeric one' => ['1', true];
+        yield 'true lowercase' => ['true', true];
+        yield 'TRUE uppercase with spaces' => ['  TRUE  ', true];
+        yield 'yes' => ['yes', true];
+        yield 'on' => ['ON', true];
+        yield 'numeric zero' => ['0', false];
+        yield 'false' => ['false', false];
+        yield 'FALSE uppercase with spaces' => ['  FALSE  ', false];
+        yield 'no' => ['no', false];
+        yield 'off' => ['OFF', false];
+        yield 'empty falls back to true' => ['', true];
+        yield 'unexpected text falls back to true' => ['unexpected', true];
+    }
+
+    #[DataProvider('discoverComposerModulesFlagProvider')]
+    public function testDiscoverComposerModulesBooleanParsing(string $rawValue, bool $expected): void
+    {
+        $config = AppConfig::fromEnvironment('/srv/phrame', ['PHRAME_DISCOVER_COMPOSER_MODULES' => $rawValue]);
+
+        self::assertSame($expected, $config->discoverComposerModules);
+    }
+
     public function testConstructorDefaults(): void
     {
         $config = new AppConfig('/srv/phrame', 'memory://', '/srv/phrame/config/sync');
@@ -146,6 +178,7 @@ final class AppConfigTest extends TestCase
         self::assertFalse($config->adminSecureCookie);
         self::assertNull($config->adminTemplatesDir);
         self::assertNull($config->adminAssetsDir);
+        self::assertTrue($config->discoverComposerModules);
     }
 
     public function testConstructorPreservesExplicitAdminOverrideDirs(): void
