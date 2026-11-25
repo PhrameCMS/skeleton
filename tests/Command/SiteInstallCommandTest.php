@@ -39,6 +39,7 @@ final class SiteInstallCommandTest extends TestCase
         'phrame_user_roles',
         'phrame_agent_tokens',
         'phrame_audit_log',
+        'phrame_sessions',
         'phrame_entities',
         'phrame_entity_revisions',
     ];
@@ -439,6 +440,7 @@ final class SiteInstallCommandTest extends TestCase
             'phrame_user_roles',
             'phrame_agent_tokens',
             'phrame_audit_log',
+            'phrame_sessions',
             'phrame_entities',
             'phrame_entity_revisions',
         ], $capturedJson['schemas_installed']);

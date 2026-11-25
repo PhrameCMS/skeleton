@@ -7,7 +7,11 @@ namespace App\Tests;
 use App\AppBootstrap;
 use App\AppConfig;
 use App\AppModule;
+use Nyholm\Psr7\ServerRequest;
+use PhrameCms\Admin\Contract\TemplateRendererInterface;
+use PhrameCms\Admin\Http\AdminResponder;
 use PhrameCms\Cli\CliApplication;
+use PhrameCms\Cli\ExitCode;
 use PhrameCms\Config\ConfigModule;
 use PhrameCms\Config\Contract\ConfigStorageInterface;
 use PhrameCms\Config\Contract\SnapshotStoreInterface;
@@ -19,8 +23,10 @@ use PhrameCms\Core\Contract\ModuleInterface;
 use PhrameCms\Core\Operation\OperationBus;
 use PhrameCms\Mcp\Contract\McpServerInterface;
 use PhrameCms\Routing\HttpKernel;
+use PhrameCms\User\Http\SessionCookie;
 use PHPUnit\Framework\TestCase;
 use Psr\Container\ContainerInterface;
+use Psr\Http\Message\ResponseInterface;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use SplFileInfo;
@@ -59,7 +65,7 @@ final class AppBootstrapTest extends TestCase
         rmdir($this->tempDir);
     }
 
-    public function testBootsAllEightOfficialModulesOnMemoryConnection(): void
+    public function testBootsAllNineOfficialModulesOnMemoryConnection(): void
     {
         $config = new AppConfig(
             projectRoot: $this->tempDir,
@@ -78,7 +84,7 @@ final class AppBootstrapTest extends TestCase
             $kernel->modules(),
         );
 
-        self::assertCount(9, $moduleNames);
+        self::assertCount(10, $moduleNames);
         foreach ([
             'phrame.database',
             'phrame.config',
@@ -88,6 +94,7 @@ final class AppBootstrapTest extends TestCase
             'phrame.api',
             'phrame.mcp',
             'phrame.cli',
+            'phrame.admin',
             'phrame.app',
         ] as $expectedModule) {
             self::assertContains($expectedModule, $moduleNames);
@@ -98,6 +105,8 @@ final class AppBootstrapTest extends TestCase
         self::assertInstanceOf(CliApplication::class, $container->get(CliApplication::class));
         self::assertInstanceOf(OperationBus::class, $container->get(OperationBus::class));
         self::assertInstanceOf(McpServerInterface::class, $container->get(McpServerInterface::class));
+        self::assertInstanceOf(TemplateRendererInterface::class, $container->get(TemplateRendererInterface::class));
+        self::assertInstanceOf(AdminResponder::class, $container->get(AdminResponder::class));
         self::assertInstanceOf(DatabaseConfigStorage::class, $container->get(ConfigStorageInterface::class));
         self::assertInstanceOf(DatabaseSnapshotStore::class, $container->get(SnapshotStoreInterface::class));
         self::assertInstanceOf(FileConfigStorage::class, $container->get(ConfigModule::SYNC_STORAGE_SERVICE));
@@ -129,7 +138,100 @@ final class AppBootstrapTest extends TestCase
         $kernel = AppBootstrap::boot($config, [$extraModule]);
 
         self::assertSame('registered', $kernel->container()->get('app.test_marker'));
-        self::assertCount(10, $kernel->modules());
+        self::assertCount(11, $kernel->modules());
+    }
+
+    public function testAdminRoutesLoginFlowAndSecureCookieConfiguration(): void
+    {
+        $kernel = AppBootstrap::boot(new AppConfig(
+            projectRoot: $this->tempDir,
+            dsn: 'memory://',
+            configSyncDir: $this->tempDir . '/config/sync',
+            debug: false,
+            adminSecureCookie: false,
+        ));
+        $container = $kernel->container();
+        $cli = $container->get(CliApplication::class);
+        $httpKernel = $container->get(HttpKernel::class);
+        self::assertInstanceOf(CliApplication::class, $cli);
+        self::assertInstanceOf(HttpKernel::class, $httpKernel);
+
+        $this->runSiteInstall($cli, 'AdminPass123!');
+
+        $loginFormResponse = $httpKernel->handle(new ServerRequest('GET', '/admin/login'));
+        self::assertSame(200, $loginFormResponse->getStatusCode());
+        self::assertSame(AdminResponder::HTML_CONTENT_TYPE, $loginFormResponse->getHeaderLine('Content-Type'));
+        $loginHtml = (string) $loginFormResponse->getBody();
+        self::assertStringContainsString('PhrameCMS Admin', $loginHtml);
+        self::assertStringContainsString('action="/admin/login"', $loginHtml);
+
+        $unauthResponse = $httpKernel->handle(new ServerRequest('GET', '/admin'));
+        self::assertSame(302, $unauthResponse->getStatusCode());
+        self::assertSame('/admin/login', $unauthResponse->getHeaderLine('Location'));
+
+        $loginSubmit = (new ServerRequest('POST', 'http://127.0.0.1:8080/admin/login'))
+            ->withHeader('Content-Type', 'application/x-www-form-urlencoded')
+            ->withParsedBody([
+                'username' => 'admin',
+                'password' => 'AdminPass123!',
+            ]);
+        $loginResponse = $httpKernel->handle($loginSubmit);
+        self::assertSame(302, $loginResponse->getStatusCode());
+        self::assertSame('/admin', $loginResponse->getHeaderLine('Location'));
+
+        $setCookie = $loginResponse->getHeaderLine('Set-Cookie');
+        self::assertStringContainsString(SessionCookie::DEFAULT_NAME . '=', $setCookie);
+        self::assertStringContainsString('HttpOnly', $setCookie);
+        self::assertStringNotContainsString('; Secure', $setCookie);
+
+        $sessionToken = self::extractSessionCookie($loginResponse);
+        self::assertNotSame('', $sessionToken);
+
+        $dashboardRequest = (new ServerRequest('GET', '/admin'))
+            ->withCookieParams([SessionCookie::DEFAULT_NAME => $sessionToken]);
+        $dashboardResponse = $httpKernel->handle($dashboardRequest);
+        self::assertSame(200, $dashboardResponse->getStatusCode());
+        self::assertSame(AdminResponder::HTML_CONTENT_TYPE, $dashboardResponse->getHeaderLine('Content-Type'));
+        $dashboardHtml = (string) $dashboardResponse->getBody();
+        self::assertStringContainsString('Overview metrics', $dashboardHtml);
+        self::assertStringContainsString('Content Model', $dashboardHtml);
+
+        // Verify direct HTTPS requests still auto-set Secure when adminSecureCookie is false
+        $httpsLoginSubmit = (new ServerRequest('POST', 'https://example.test/admin/login'))
+            ->withHeader('Content-Type', 'application/x-www-form-urlencoded')
+            ->withParsedBody([
+                'username' => 'admin',
+                'password' => 'AdminPass123!',
+            ]);
+        $httpsLoginResponse = $httpKernel->handle($httpsLoginSubmit);
+        self::assertSame(302, $httpsLoginResponse->getStatusCode());
+        self::assertStringContainsString('; Secure', $httpsLoginResponse->getHeaderLine('Set-Cookie'));
+
+        // Verify PHRAME_ADMIN_SECURE_COOKIE=1 enforces the Secure attribute even over HTTP (behind TLS proxy)
+        $secureKernel = AppBootstrap::boot(new AppConfig(
+            projectRoot: $this->tempDir,
+            dsn: 'memory://',
+            configSyncDir: $this->tempDir . '/config/sync',
+            debug: false,
+            adminSecureCookie: true,
+        ));
+        $secureContainer = $secureKernel->container();
+        $secureCli = $secureContainer->get(CliApplication::class);
+        $secureHttpKernel = $secureContainer->get(HttpKernel::class);
+        self::assertInstanceOf(CliApplication::class, $secureCli);
+        self::assertInstanceOf(HttpKernel::class, $secureHttpKernel);
+
+        $this->runSiteInstall($secureCli, 'SecurePass123!');
+
+        $secureLoginSubmit = (new ServerRequest('POST', 'http://127.0.0.1:8080/admin/login'))
+            ->withHeader('Content-Type', 'application/x-www-form-urlencoded')
+            ->withParsedBody([
+                'username' => 'admin',
+                'password' => 'SecurePass123!',
+            ]);
+        $secureLoginResponse = $secureHttpKernel->handle($secureLoginSubmit);
+        self::assertSame(302, $secureLoginResponse->getStatusCode());
+        self::assertStringContainsString('; Secure', $secureLoginResponse->getHeaderLine('Set-Cookie'));
     }
 
     public function testCreatesParentDirectoryAndBootsOnFileSqliteWhenExtensionLoaded(): void
@@ -185,5 +287,34 @@ final class AppBootstrapTest extends TestCase
             'phrame.entity',
             'phrame.cli',
         ], $module->dependencies());
+    }
+
+    private function runSiteInstall(CliApplication $cli, string $password): void
+    {
+        $stdout = fopen('php://memory', 'wb+');
+        $stderr = fopen('php://memory', 'wb+');
+        self::assertIsResource($stdout);
+        self::assertIsResource($stderr);
+
+        try {
+            $exitCode = $cli->run(['bin/phrame', 'site:install', '--admin-password=' . $password, '--json'], $stdout, $stderr);
+            self::assertSame(ExitCode::Ok, $exitCode);
+        } finally {
+            fclose($stdout);
+            fclose($stderr);
+        }
+    }
+
+    private static function extractSessionCookie(ResponseInterface $response): string
+    {
+        $pattern = sprintf('/(?:^|;\s*)%s=([^;]+)/', preg_quote(SessionCookie::DEFAULT_NAME, '/'));
+
+        foreach ($response->getHeader('Set-Cookie') as $header) {
+            if (preg_match($pattern, $header, $matches) === 1) {
+                return $matches[1];
+            }
+        }
+
+        return '';
     }
 }

@@ -8,11 +8,14 @@ use App\AppBootstrap;
 use App\AppConfig;
 use App\Mcp\StdioRunner;
 use Nyholm\Psr7\ServerRequest;
+use PhrameCms\Admin\Http\AdminResponder;
 use PhrameCms\Cli\ExitCode;
 use PhrameCms\Mcp\Contract\McpServerInterface;
 use PhrameCms\Routing\HttpKernel;
 use PhrameCms\User\Contract\TokenAuthenticatorInterface;
+use PhrameCms\User\Http\SessionCookie;
 use PHPUnit\Framework\TestCase;
+use Psr\Http\Message\ResponseInterface;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use SplFileInfo;
@@ -113,8 +116,9 @@ final class EndToEndSmokeTest extends TestCase
         self::assertSame('', $process->getErrorOutput());
         $modules = json_decode($process->getOutput(), true, 512, JSON_THROW_ON_ERROR);
         self::assertIsArray($modules);
-        self::assertCount(9, $modules);
+        self::assertCount(10, $modules);
         $names = array_column($modules, 'name');
+        self::assertContains('phrame.admin', $names);
         self::assertContains('phrame.app', $names);
         self::assertContains('phrame.cli', $names);
     }
@@ -167,6 +171,11 @@ final class EndToEndSmokeTest extends TestCase
         self::assertIsArray($installPayload);
         self::assertTrue($installPayload['ok']);
         self::assertTrue($installPayload['admin_created']);
+        self::assertIsArray($installPayload['admin_user']);
+        self::assertIsString($installPayload['admin_user']['username']);
+        $adminUsername = $installPayload['admin_user']['username'];
+        self::assertIsString($installPayload['generated_password']);
+        $adminPassword = $installPayload['generated_password'];
         self::assertIsArray($installPayload['agent_token']);
         self::assertIsString($installPayload['agent_token']['plaintext_token']);
         $mintedToken = $installPayload['agent_token']['plaintext_token'];
@@ -183,10 +192,12 @@ final class EndToEndSmokeTest extends TestCase
         self::assertSame('', $modulesProcess->getErrorOutput());
         $modules = json_decode($modulesProcess->getOutput(), true, 512, JSON_THROW_ON_ERROR);
         self::assertIsArray($modules);
-        self::assertCount(9, $modules);
-        self::assertContains('phrame.app', array_column($modules, 'name'));
+        self::assertCount(10, $modules);
+        $moduleNames = array_column($modules, 'name');
+        self::assertContains('phrame.admin', $moduleNames);
+        self::assertContains('phrame.app', $moduleNames);
 
-        // 3. Verify `GET /api/v1/openapi.json` via HttpKernel on the same SQLite database
+        // 3. Verify `GET /api/v1/openapi.json` and `/admin` login + dashboard via HttpKernel on the same SQLite database
         $kernel = AppBootstrap::boot(new AppConfig(
             projectRoot: $this->tempDir,
             dsn: $dsn,
@@ -204,6 +215,41 @@ final class EndToEndSmokeTest extends TestCase
         self::assertIsArray($openApiDoc);
         self::assertIsString($openApiDoc['openapi']);
         self::assertStringStartsWith('3.1', $openApiDoc['openapi']);
+
+        // 3b. Verify Admin UI `/admin/login` (200 HTML), unauthenticated `/admin` (302 -> /admin/login),
+        // and signing in with the `site:install` admin credentials renders `/admin` Dashboard (200 HTML).
+        $adminLoginFormResponse = $httpKernel->handle(new ServerRequest('GET', '/admin/login'));
+        self::assertSame(200, $adminLoginFormResponse->getStatusCode());
+        self::assertSame(AdminResponder::HTML_CONTENT_TYPE, $adminLoginFormResponse->getHeaderLine('Content-Type'));
+        $adminLoginHtml = (string) $adminLoginFormResponse->getBody();
+        self::assertStringContainsString('PhrameCMS Admin', $adminLoginHtml);
+        self::assertStringContainsString('action="/admin/login"', $adminLoginHtml);
+
+        $adminUnauthResponse = $httpKernel->handle(new ServerRequest('GET', '/admin'));
+        self::assertSame(302, $adminUnauthResponse->getStatusCode());
+        self::assertSame('/admin/login', $adminUnauthResponse->getHeaderLine('Location'));
+
+        $adminLoginSubmit = (new ServerRequest('POST', '/admin/login'))
+            ->withHeader('Content-Type', 'application/x-www-form-urlencoded')
+            ->withParsedBody([
+                'username' => $adminUsername,
+                'password' => $adminPassword,
+            ]);
+        $adminLoginResponse = $httpKernel->handle($adminLoginSubmit);
+        self::assertSame(302, $adminLoginResponse->getStatusCode());
+        self::assertSame('/admin', $adminLoginResponse->getHeaderLine('Location'));
+        $sessionToken = self::extractSessionCookie($adminLoginResponse);
+        self::assertNotSame('', $sessionToken);
+
+        $adminDashboardResponse = $httpKernel->handle(
+            (new ServerRequest('GET', '/admin'))
+                ->withCookieParams([SessionCookie::DEFAULT_NAME => $sessionToken]),
+        );
+        self::assertSame(200, $adminDashboardResponse->getStatusCode());
+        self::assertSame(AdminResponder::HTML_CONTENT_TYPE, $adminDashboardResponse->getHeaderLine('Content-Type'));
+        $adminDashboardHtml = (string) $adminDashboardResponse->getBody();
+        self::assertStringContainsString('Overview metrics', $adminDashboardHtml);
+        self::assertStringContainsString('Content Model', $adminDashboardHtml);
 
         // 4. Verify StdioRunner in-process with the minted token
         $authenticator = $container->get(TokenAuthenticatorInterface::class);
@@ -268,5 +314,18 @@ final class EndToEndSmokeTest extends TestCase
             self::assertSame($index + 1, $decoded['id']);
             self::assertArrayHasKey('result', $decoded);
         }
+    }
+
+    private static function extractSessionCookie(ResponseInterface $response): string
+    {
+        $pattern = sprintf('/(?:^|;\s*)%s=([^;]+)/', preg_quote(SessionCookie::DEFAULT_NAME, '/'));
+
+        foreach ($response->getHeader('Set-Cookie') as $header) {
+            if (preg_match($pattern, $header, $matches) === 1) {
+                return $matches[1];
+            }
+        }
+
+        return '';
     }
 }

@@ -2,9 +2,9 @@
 
 Runnable PHP 8.5 starter project template for **PhrameCMS** (`composer create-project phramecms/skeleton`).
 
-Requires the [`phramecms/cms`](https://git.itsup.dk/PhrameCMS/cms) metapackage (bundling `core` and all 8 official modules) and provides thin, production-safe entrypoints to run a live PhrameCMS instance:
+Requires the [`phramecms/cms`](https://git.itsup.dk/PhrameCMS/cms) metapackage (bundling `core` and all 9 official modules) and provides thin, production-safe entrypoints to run a live PhrameCMS instance:
 
-- `public/index.php` — PSR-7/PSR-15 HTTP SAPI entrypoint (Headless REST API, OpenAPI 3.1, Streamable HTTP MCP)
+- `public/index.php` — PSR-7/PSR-15 HTTP SAPI entrypoint (Admin UI at `/admin`, Headless REST API, OpenAPI 3.1, Streamable HTTP MCP)
 - `bin/phrame` — Structured CLI binary (`site:install`, `modules:list`, `op:list`, `op:describe`, `op:run`, `--json`)
 - `bin/phrame-mcp` — Deny-by-default authenticated Stdio MCP server for local AI agents
 - `bin/dev` & `docker-dev/` — Optional local-development-only Docker Compose setup (`nginx` + `php:8.5-fpm-alpine`) with selectable database backend overlays (safe to delete if unused)
@@ -68,7 +68,11 @@ Initialize all database schemas, create the default `admin` role & administrator
 
 > Save the generated admin password and `plaintext_token` shown once in the output. Re-running `site:install` is 100% idempotent and never overwrites an existing admin password. Pass `--json` for machine-readable output.
 
-### 3. Verify the live HTTP API
+### 3. Open the Admin UI & verify the live HTTP API
+
+Open `http://127.0.0.1:8080/admin` in your browser and sign in with the administrator username (`admin`) and generated password printed by `./bin/phrame site:install`.
+
+Verify the OpenAPI document over HTTP:
 
 ```bash
 curl -fsS http://127.0.0.1:8080/api/v1/openapi.json | head -c 300
@@ -124,7 +128,9 @@ composer serve
 
 This starts PHP's built-in server at `http://127.0.0.1:8080` serving `public/index.php`.
 
-### 5. Verify HTTP API & CLI
+### 5. Open the Admin UI & verify HTTP API / CLI
+
+Open `http://127.0.0.1:8080/admin` in your browser and sign in with the administrator username (`admin`) and generated password printed by `./bin/phrame site:install`.
 
 ```bash
 curl -fsS http://127.0.0.1:8080/api/v1/openapi.json | head -c 300
@@ -208,6 +214,7 @@ Add `--json` to any command for structured JSON output, or `--actor-id=<admin-us
 | `PHRAME_DSN` | `sqlite:<project-root>/var/phrame.sqlite` | Database DSN (`sqlite:...`, `pgsql://...`, `mysql://...`, `memory://`) |
 | `PHRAME_CONFIG_SYNC_DIR` | `<project-root>/config/sync` | Canonical JSON configuration sync directory |
 | `PHRAME_DEBUG` | `0` | Enable detailed error diagnostics (`1`/`true` in local dev only; keep `0` in production) |
+| `PHRAME_ADMIN_SECURE_COOKIE` | `0` | Enforce the `Secure` attribute on `/admin` session cookies (`0` for local HTTP dev; set to `1` in HTTPS production) |
 | `PHRAME_MCP_TOKEN` | *(unset)* | Scoped AI Agent Token used by `bin/phrame-mcp` when `--token` is not passed |
 | `PHRAME_MCP_AUDIT_DEFAULT_LIMIT` | `100` | Default entry limit returned by MCP audit resources |
 | `PHRAME_HTTP_PORT` | `8080` | Host port bound by `nginx` in `docker-dev/compose.yaml` |
@@ -225,6 +232,7 @@ Process environment variables always take precedence over values in `.env`.
 
 - **Web root isolation**: Point your web server document root strictly to `public/` (never expose the project root, `.env`, `var/`, `vendor/`, or `config/`). Deny dotfiles (`location ~ /\. { deny all; }`).
 - **Disable debug diagnostics**: Keep `PHRAME_DEBUG=0` in production so internal 500 errors return safe RFC 9457 Problem Details without stack traces.
+- **Secure Admin UI cookies over HTTPS**: Set `PHRAME_ADMIN_SECURE_COOKIE=1` in HTTPS production deployments (especially behind TLS-terminating reverse proxies) so `/admin` session cookies always carry the `Secure` attribute.
 - **Multi-worker database**: Use PostgreSQL (`pgsql://...`) or MySQL/MariaDB (`mysql://...`) via `PHRAME_DSN` for concurrent multi-worker deployments instead of local SQLite.
 - **Authorization header forwarding**: Under Nginx + PHP-FPM, forward the `Authorization` header cleanly with `fastcgi_param HTTP_AUTHORIZATION $http_authorization if_not_empty;` so public endpoints remain accessible and Bearer Agent Tokens authenticate properly.
 - **Least-privilege tokens & secret hygiene**: Issue narrowly scoped AI Agent Tokens per client, rotate/revoke unused tokens, and never commit `.env`, SQLite files (`var/*.sqlite`), or real credentials to version control.

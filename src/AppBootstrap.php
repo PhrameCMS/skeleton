@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App;
 
+use PhrameCms\Admin\AdminModule;
 use PhrameCms\Api\ApiModule;
 use PhrameCms\Cli\CliModule;
 use PhrameCms\Config\ConfigModule;
@@ -31,7 +32,7 @@ use RuntimeException;
 final class AppBootstrap
 {
     /**
-     * Boots the PhrameCMS Kernel with all 8 official modules plus any project-specific modules.
+     * Boots the PhrameCMS Kernel with all 9 official modules plus any project-specific modules.
      *
      * @param list<ModuleInterface> $extraModules
      */
@@ -58,6 +59,10 @@ final class AppBootstrap
             new ApiModule(),
             new McpModule(auditDefaultLimit: $config->mcpAuditDefaultLimit),
             new CliModule(),
+            new AdminModule(
+                debug: $config->debug,
+                secureCookie: $config->adminSecureCookie ? true : null,
+            ),
             new AppModule(),
             ...$extraModules,
         ];

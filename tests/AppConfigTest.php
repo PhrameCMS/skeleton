@@ -20,6 +20,7 @@ final class AppConfigTest extends TestCase
         self::assertSame('/srv/phrame/config/sync', $config->configSyncDir);
         self::assertFalse($config->debug);
         self::assertSame(100, $config->mcpAuditDefaultLimit);
+        self::assertFalse($config->adminSecureCookie);
     }
 
     public function testOverridesFromEnvironment(): void
@@ -29,6 +30,7 @@ final class AppConfigTest extends TestCase
             'PHRAME_CONFIG_SYNC_DIR' => '  /etc/phrame/sync  ',
             'PHRAME_DEBUG' => '1',
             'PHRAME_MCP_AUDIT_DEFAULT_LIMIT' => '250',
+            'PHRAME_ADMIN_SECURE_COOKIE' => '1',
         ]);
 
         self::assertSame('/srv/phrame', $config->projectRoot);
@@ -36,6 +38,7 @@ final class AppConfigTest extends TestCase
         self::assertSame('/etc/phrame/sync', $config->configSyncDir);
         self::assertTrue($config->debug);
         self::assertSame(250, $config->mcpAuditDefaultLimit);
+        self::assertTrue($config->adminSecureCookie);
     }
 
     public function testBlankEnvironmentOverridesFallBackToDefaults(): void
@@ -45,12 +48,14 @@ final class AppConfigTest extends TestCase
             'PHRAME_CONFIG_SYNC_DIR' => '',
             'PHRAME_DEBUG' => '',
             'PHRAME_MCP_AUDIT_DEFAULT_LIMIT' => '   ',
+            'PHRAME_ADMIN_SECURE_COOKIE' => '',
         ]);
 
         self::assertSame('sqlite:/srv/phrame/var/phrame.sqlite', $config->dsn);
         self::assertSame('/srv/phrame/config/sync', $config->configSyncDir);
         self::assertFalse($config->debug);
         self::assertSame(100, $config->mcpAuditDefaultLimit);
+        self::assertFalse($config->adminSecureCookie);
     }
 
     /**
@@ -77,6 +82,23 @@ final class AppConfigTest extends TestCase
         $config = AppConfig::fromEnvironment('/srv/phrame', ['PHRAME_DEBUG' => $rawValue]);
 
         self::assertSame($expected, $config->debug);
+    }
+
+    #[DataProvider('debugFlagProvider')]
+    public function testAdminSecureCookieBooleanParsing(string $rawValue, bool $expected): void
+    {
+        $config = AppConfig::fromEnvironment('/srv/phrame', ['PHRAME_ADMIN_SECURE_COOKIE' => $rawValue]);
+
+        self::assertSame($expected, $config->adminSecureCookie);
+    }
+
+    public function testConstructorDefaults(): void
+    {
+        $config = new AppConfig('/srv/phrame', 'memory://', '/srv/phrame/config/sync');
+
+        self::assertFalse($config->debug);
+        self::assertSame(AppConfig::DEFAULT_MCP_AUDIT_LIMIT, $config->mcpAuditDefaultLimit);
+        self::assertFalse($config->adminSecureCookie);
     }
 
     public function testRejectsEmptyProjectRoot(): void

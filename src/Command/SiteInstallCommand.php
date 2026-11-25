@@ -220,6 +220,7 @@ final readonly class SiteInstallCommand implements CommandInterface
         $installed[] = UserSchemaInstaller::TABLE_USER_ROLES;
         $installed[] = UserSchemaInstaller::TABLE_AGENT_TOKENS;
         $installed[] = UserSchemaInstaller::TABLE_AUDIT_LOG;
+        $installed[] = UserSchemaInstaller::TABLE_SESSIONS;
 
         $this->entitySchemaInstaller->install();
         $installed[] = $this->entitySchemaInstaller->entitiesTable();

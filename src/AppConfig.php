@@ -19,6 +19,7 @@ final readonly class AppConfig
         public string $configSyncDir,
         public bool $debug = false,
         public int $mcpAuditDefaultLimit = self::DEFAULT_MCP_AUDIT_LIMIT,
+        public bool $adminSecureCookie = false,
     ) {
         if (trim($this->projectRoot) === '') {
             throw new InvalidArgumentException('Project root path cannot be empty.');
@@ -57,6 +58,7 @@ final readonly class AppConfig
         $configSyncDir = $rawSyncDir !== '' ? $rawSyncDir : $pathPrefix . '/config/sync';
 
         $debug = self::parseBool($env['PHRAME_DEBUG'] ?? null);
+        $adminSecureCookie = self::parseBool($env['PHRAME_ADMIN_SECURE_COOKIE'] ?? null);
 
         $mcpAuditDefaultLimit = self::DEFAULT_MCP_AUDIT_LIMIT;
         if (isset($env['PHRAME_MCP_AUDIT_DEFAULT_LIMIT']) && trim($env['PHRAME_MCP_AUDIT_DEFAULT_LIMIT']) !== '') {
@@ -77,6 +79,7 @@ final readonly class AppConfig
             configSyncDir: $configSyncDir,
             debug: $debug,
             mcpAuditDefaultLimit: $mcpAuditDefaultLimit,
+            adminSecureCookie: $adminSecureCookie,
         );
     }
 
