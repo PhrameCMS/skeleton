@@ -5,7 +5,7 @@ Runnable PHP 8.5 starter project template for **PhrameCMS** (`composer create-pr
 Requires the [`phramecms/cms`](https://git.itsup.dk/PhrameCMS/cms) metapackage (bundling `core` and all 10 official modules) and provides thin, production-safe entrypoints to run a live PhrameCMS instance:
 
 - `public/index.php` — PSR-7/PSR-15 HTTP SAPI entrypoint (Admin UI at `/admin`, Headless REST API, OpenAPI 3.1, Streamable HTTP MCP)
-- `bin/phrame` — Structured CLI binary (`site:install`, `schema:install`, `modules:list`, `op:list`, `op:describe`, `op:run`, `--json`)
+- `bin/phrame` — Structured CLI binary (`site:install`, `schema:install`, `user:password`, `modules:list`, `op:list`, `op:describe`, `op:run`, `--json`)
 - `bin/phrame-mcp` — Deny-by-default authenticated Stdio MCP server for local AI agents
 - `bin/dev` & `docker-dev/` — Optional local-development-only Docker Compose setup (`nginx` + `php:8.5-fpm-alpine`) with selectable database backend overlays (safe to delete if unused)
 - `config/modules.php` — Declarative project-local module registry (auto-loaded across HTTP, CLI, and MCP)
@@ -310,6 +310,21 @@ To idempotently install tables for newly added modules on an existing site witho
 ./bin/phrame schema:install
 # Or machine-readable output:
 ./bin/phrame schema:install --json
+```
+
+### 4. Resetting a user password via CLI
+
+Use `./bin/phrame user:password <username-or-id>` to set or reset a user's password via `OperationBus` (`user.set_password`, revoking existing sessions by default):
+
+```bash
+# Generate a random strong password (displayed once)
+./bin/phrame user:password admin --generate
+
+# Read a new password from stdin without shell history exposure
+printf 'MyNewStrongPassword123!\n' | ./bin/phrame user:password admin --password-stdin
+
+# Set an explicit password while keeping existing sessions active
+./bin/phrame user:password admin --password='MyNewStrongPassword123!' --keep-sessions
 ```
 
 ---

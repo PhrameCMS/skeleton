@@ -6,9 +6,11 @@ namespace App;
 
 use App\Command\SchemaInstallCommand;
 use App\Command\SiteInstallCommand;
+use App\Command\UserPasswordCommand;
 use PhrameCms\Cli\CliApplication;
 use PhrameCms\Core\Contract\ContainerBuilderInterface;
 use PhrameCms\Core\Contract\ModuleInterface;
+use PhrameCms\Core\Operation\OperationBus;
 use PhrameCms\Database\DatabaseModule;
 use PhrameCms\Database\Schema\SchemaInstallRunner;
 use PhrameCms\User\Contract\RoleRepositoryInterface;
@@ -61,6 +63,15 @@ final readonly class AppModule implements ModuleInterface
             SchemaInstallCommand::class,
             static fn(ContainerInterface $container): SchemaInstallCommand => new SchemaInstallCommand(
                 schemaInstallRunner: self::resolveTyped($container, SchemaInstallRunner::class),
+            ),
+            [CliApplication::COMMAND_TAG],
+        );
+
+        $builder->singleton(
+            UserPasswordCommand::class,
+            static fn(ContainerInterface $container): UserPasswordCommand => new UserPasswordCommand(
+                operationBus: self::resolveTyped($container, OperationBus::class),
+                users: self::resolveTyped($container, UserRepositoryInterface::class),
             ),
             [CliApplication::COMMAND_TAG],
         );
