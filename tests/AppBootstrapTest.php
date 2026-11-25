@@ -21,8 +21,14 @@ use PhrameCms\Config\Storage\FileConfigStorage;
 use PhrameCms\Core\Contract\ContainerBuilderInterface;
 use PhrameCms\Core\Contract\ModuleInterface;
 use PhrameCms\Core\Operation\OperationBus;
+use PhrameCms\Core\Operation\OperationRegistry;
+use PhrameCms\Database\Contract\ConnectionInterface;
 use PhrameCms\Mcp\Contract\McpServerInterface;
+use PhrameCms\Mcp\Protocol\JsonRpcRequest;
+use PhrameCms\Proposal\Contract\ProposalRepositoryInterface;
+use PhrameCms\Proposal\Storage\ProposalSchemaInstaller;
 use PhrameCms\Routing\HttpKernel;
+use PhrameCms\User\Contract\TokenAuthenticatorInterface;
 use PhrameCms\User\Http\SessionCookie;
 use PHPUnit\Framework\TestCase;
 use Psr\Container\ContainerInterface;
@@ -65,7 +71,7 @@ final class AppBootstrapTest extends TestCase
         rmdir($this->tempDir);
     }
 
-    public function testBootsAllNineOfficialModulesOnMemoryConnection(): void
+    public function testBootsAllTenOfficialModulesOnMemoryConnection(): void
     {
         $config = new AppConfig(
             projectRoot: $this->tempDir,
@@ -84,13 +90,14 @@ final class AppBootstrapTest extends TestCase
             $kernel->modules(),
         );
 
-        self::assertCount(10, $moduleNames);
+        self::assertCount(11, $moduleNames);
         foreach ([
             'phrame.database',
             'phrame.config',
             'phrame.routing',
             'phrame.user',
             'phrame.entity',
+            'phrame.proposal',
             'phrame.api',
             'phrame.mcp',
             'phrame.cli',
@@ -105,6 +112,8 @@ final class AppBootstrapTest extends TestCase
         self::assertInstanceOf(CliApplication::class, $container->get(CliApplication::class));
         self::assertInstanceOf(OperationBus::class, $container->get(OperationBus::class));
         self::assertInstanceOf(McpServerInterface::class, $container->get(McpServerInterface::class));
+        self::assertInstanceOf(ProposalRepositoryInterface::class, $container->get(ProposalRepositoryInterface::class));
+        self::assertInstanceOf(ProposalSchemaInstaller::class, $container->get(ProposalSchemaInstaller::class));
         self::assertInstanceOf(TemplateRendererInterface::class, $container->get(TemplateRendererInterface::class));
         self::assertInstanceOf(AdminResponder::class, $container->get(AdminResponder::class));
         self::assertInstanceOf(DatabaseConfigStorage::class, $container->get(ConfigStorageInterface::class));
@@ -138,7 +147,194 @@ final class AppBootstrapTest extends TestCase
         $kernel = AppBootstrap::boot($config, [$extraModule]);
 
         self::assertSame('registered', $kernel->container()->get('app.test_marker'));
-        self::assertCount(11, $kernel->modules());
+        self::assertCount(12, $kernel->modules());
+    }
+
+    public function testProposalModuleIsWiredOutOfTheBoxForOperationsAdminAndMcp(): void
+    {
+        $kernel = AppBootstrap::boot(new AppConfig(
+            projectRoot: $this->tempDir,
+            dsn: 'memory://',
+            configSyncDir: $this->tempDir . '/config/sync',
+            debug: false,
+        ));
+        $container = $kernel->container();
+
+        // 1. phrame_proposals table is created on boot
+        $connection = $container->get(ConnectionInterface::class);
+        self::assertInstanceOf(ConnectionInterface::class, $connection);
+        self::assertTrue($connection->schema()->hasTable(ProposalSchemaInstaller::TABLE_PROPOSALS));
+
+        // 2. Proposal operations are registered in OperationRegistry
+        $registry = $container->get(OperationRegistry::class);
+        self::assertInstanceOf(OperationRegistry::class, $registry);
+        foreach ([
+            'proposal.create',
+            'proposal.list',
+            'proposal.get',
+            'proposal.approve',
+            'proposal.reject',
+            'proposal.cancel',
+        ] as $operationName) {
+            self::assertTrue($registry->has($operationName), sprintf('Expected operation "%s" to be registered.', $operationName));
+        }
+
+        // 3. site:install installs phrame_proposals and mints a propose-only AI Agent Token
+        $cli = $container->get(CliApplication::class);
+        self::assertInstanceOf(CliApplication::class, $cli);
+        $installPayload = $this->runSiteInstallJson($cli, [
+            '--admin-password=ProposalAdmin123!',
+            '--issue-agent-token',
+            '--agent-name=proposal-assistant',
+            '--agent-scopes=config.admin.settings.read,proposal.create,proposal.read,propose.config.admin.settings.write,propose.schema.modify',
+        ]);
+        self::assertIsArray($installPayload['schemas_installed']);
+        self::assertContains(ProposalSchemaInstaller::TABLE_PROPOSALS, $installPayload['schemas_installed']);
+        self::assertIsArray($installPayload['agent_token']);
+        self::assertIsString($installPayload['agent_token']['plaintext_token']);
+
+        // 4. Propose-only agent can call MCP proposal.create and read phrame://proposals/pending, but cannot self-approve
+        $authenticator = $container->get(TokenAuthenticatorInterface::class);
+        $mcpServer = $container->get(McpServerInterface::class);
+        self::assertInstanceOf(TokenAuthenticatorInterface::class, $authenticator);
+        self::assertInstanceOf(McpServerInterface::class, $mcpServer);
+
+        $agentActor = $authenticator->authenticate($installPayload['agent_token']['plaintext_token']);
+
+        $toolsResponse = $mcpServer->handle(
+            new JsonRpcRequest(JsonRpcRequest::VERSION, 'tools/list', [], 1),
+            $agentActor,
+        );
+        self::assertNotNull($toolsResponse);
+        self::assertFalse($toolsResponse->isError());
+        self::assertIsArray($toolsResponse->result);
+        self::assertIsArray($toolsResponse->result['tools']);
+        $toolNames = array_column($toolsResponse->result['tools'], 'name');
+        self::assertContains('proposal.create', $toolNames);
+
+        $createResponse = $mcpServer->handle(
+            new JsonRpcRequest(
+                JsonRpcRequest::VERSION,
+                'tools/call',
+                [
+                    'name' => 'proposal.create',
+                    'arguments' => [
+                        'operation' => 'config.set',
+                        'input' => [
+                            'name' => 'admin.settings',
+                            'data' => [
+                                'brand_name' => 'Proposed Studio CMS',
+                                'theme' => 'default',
+                            ],
+                        ],
+                        'reason' => 'Rebrand admin header for Q4 launch',
+                    ],
+                ],
+                2,
+            ),
+            $agentActor,
+        );
+        self::assertNotNull($createResponse);
+        self::assertFalse($createResponse->isError());
+        self::assertIsArray($createResponse->result);
+        self::assertFalse($createResponse->result['isError'] ?? false);
+        self::assertIsArray($createResponse->result['content'] ?? null);
+        self::assertIsArray($createResponse->result['content'][0] ?? null);
+        $createText = $createResponse->result['content'][0]['text'] ?? null;
+        self::assertIsString($createText);
+        $createPayload = json_decode($createText, true, 512, JSON_THROW_ON_ERROR);
+        self::assertIsArray($createPayload);
+        self::assertIsArray($createPayload['data'] ?? null);
+        self::assertIsArray($createPayload['data']['proposal'] ?? null);
+        $proposalId = $createPayload['data']['proposal']['id'] ?? null;
+        self::assertIsString($proposalId);
+        self::assertNotSame('', $proposalId);
+        self::assertSame('pending', $createPayload['data']['proposal']['status'] ?? null);
+
+        $resourcesListResponse = $mcpServer->handle(
+            new JsonRpcRequest(JsonRpcRequest::VERSION, 'resources/list', [], 3),
+            $agentActor,
+        );
+        self::assertNotNull($resourcesListResponse);
+        self::assertFalse($resourcesListResponse->isError());
+        self::assertIsArray($resourcesListResponse->result);
+        self::assertIsArray($resourcesListResponse->result['resources']);
+        $resourceUris = array_column($resourcesListResponse->result['resources'], 'uri');
+        self::assertContains('phrame://proposals/pending', $resourceUris);
+
+        $pendingResourceResponse = $mcpServer->handle(
+            new JsonRpcRequest(
+                JsonRpcRequest::VERSION,
+                'resources/read',
+                ['uri' => 'phrame://proposals/pending'],
+                4,
+            ),
+            $agentActor,
+        );
+        self::assertNotNull($pendingResourceResponse);
+        self::assertFalse($pendingResourceResponse->isError());
+        self::assertIsArray($pendingResourceResponse->result);
+        self::assertIsArray($pendingResourceResponse->result['contents']);
+        self::assertIsArray($pendingResourceResponse->result['contents'][0] ?? null);
+        $pendingJson = $pendingResourceResponse->result['contents'][0]['text'] ?? null;
+        self::assertIsString($pendingJson);
+        self::assertStringContainsString($proposalId, $pendingJson);
+
+        $selfApproveResponse = $mcpServer->handle(
+            new JsonRpcRequest(
+                JsonRpcRequest::VERSION,
+                'tools/call',
+                [
+                    'name' => 'proposal.approve',
+                    'arguments' => ['id' => $proposalId],
+                ],
+                5,
+            ),
+            $agentActor,
+        );
+        self::assertNotNull($selfApproveResponse);
+        self::assertTrue(
+            $selfApproveResponse->isError()
+            || (is_array($selfApproveResponse->result) && ($selfApproveResponse->result['isError'] ?? false) === true),
+        );
+
+        // 5. /admin/proposals route is registered and renders the queued proposal for authenticated human admins
+        $httpKernel = $container->get(HttpKernel::class);
+        self::assertInstanceOf(HttpKernel::class, $httpKernel);
+
+        $unauthProposals = $httpKernel->handle(new ServerRequest('GET', '/admin/proposals'));
+        self::assertSame(302, $unauthProposals->getStatusCode());
+        self::assertSame('/admin/login', $unauthProposals->getHeaderLine('Location'));
+
+        $loginResponse = $httpKernel->handle(
+            (new ServerRequest('POST', 'http://127.0.0.1:8080/admin/login'))
+                ->withHeader('Content-Type', 'application/x-www-form-urlencoded')
+                ->withParsedBody([
+                    'username' => 'admin',
+                    'password' => 'ProposalAdmin123!',
+                ]),
+        );
+        self::assertSame(302, $loginResponse->getStatusCode());
+        $sessionToken = self::extractSessionCookie($loginResponse);
+        self::assertNotSame('', $sessionToken);
+
+        $proposalsResponse = $httpKernel->handle(
+            (new ServerRequest('GET', '/admin/proposals'))
+                ->withCookieParams([SessionCookie::DEFAULT_NAME => $sessionToken]),
+        );
+        self::assertSame(200, $proposalsResponse->getStatusCode());
+        self::assertSame(AdminResponder::HTML_CONTENT_TYPE, $proposalsResponse->getHeaderLine('Content-Type'));
+        $proposalsHtml = (string) $proposalsResponse->getBody();
+        self::assertStringContainsString('Rebrand admin header for Q4 launch', $proposalsHtml);
+        self::assertStringContainsString($proposalId, $proposalsHtml);
+
+        $detailResponse = $httpKernel->handle(
+            (new ServerRequest('GET', '/admin/proposals/' . $proposalId))
+                ->withCookieParams([SessionCookie::DEFAULT_NAME => $sessionToken]),
+        );
+        self::assertSame(200, $detailResponse->getStatusCode());
+        self::assertSame(AdminResponder::HTML_CONTENT_TYPE, $detailResponse->getHeaderLine('Content-Type'));
+        self::assertStringContainsString('Proposed Studio CMS', (string) $detailResponse->getBody());
     }
 
     public function testAdminRoutesLoginFlowAndSecureCookieConfiguration(): void
@@ -389,11 +585,22 @@ final class AppBootstrapTest extends TestCase
             'phrame.config',
             'phrame.user',
             'phrame.entity',
+            'phrame.proposal',
             'phrame.cli',
         ], $module->dependencies());
     }
 
     private function runSiteInstall(CliApplication $cli, string $password): void
+    {
+        $this->runSiteInstallJson($cli, ['--admin-password=' . $password]);
+    }
+
+    /**
+     * @param list<string> $extraArgs
+     *
+     * @return array<string, mixed>
+     */
+    private function runSiteInstallJson(CliApplication $cli, array $extraArgs = []): array
     {
         $stdout = fopen('php://memory', 'wb+');
         $stderr = fopen('php://memory', 'wb+');
@@ -401,8 +608,20 @@ final class AppBootstrapTest extends TestCase
         self::assertIsResource($stderr);
 
         try {
-            $exitCode = $cli->run(['bin/phrame', 'site:install', '--admin-password=' . $password, '--json'], $stdout, $stderr);
+            $exitCode = $cli->run(['bin/phrame', 'site:install', ...$extraArgs, '--json'], $stdout, $stderr);
             self::assertSame(ExitCode::Ok, $exitCode);
+            rewind($stdout);
+            $raw = stream_get_contents($stdout);
+            self::assertIsString($raw);
+            $decoded = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
+            self::assertIsArray($decoded);
+
+            $result = [];
+            foreach ($decoded as $key => $value) {
+                $result[(string) $key] = $value;
+            }
+
+            return $result;
         } finally {
             fclose($stdout);
             fclose($stderr);

@@ -15,7 +15,9 @@ use PhrameCms\Config\Storage\InMemoryConfigStorage;
 use PhrameCms\Config\Storage\InMemorySnapshotStore;
 use PhrameCms\Core\Clock\SystemClock;
 use PhrameCms\Database\Contract\ConnectionInterface;
+use PhrameCms\Database\Driver\InMemoryConnection;
 use PhrameCms\Entity\Storage\EntitySchemaInstaller;
+use PhrameCms\Proposal\Storage\ProposalSchemaInstaller;
 use PhrameCms\User\Contract\RoleRepositoryInterface;
 use PhrameCms\User\Contract\TokenAuthenticatorInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
@@ -42,6 +44,7 @@ final class SiteInstallCommandTest extends TestCase
         'phrame_sessions',
         'phrame_entities',
         'phrame_entity_revisions',
+        'phrame_proposals',
     ];
 
     private string $tempDir;
@@ -393,11 +396,16 @@ final class SiteInstallCommandTest extends TestCase
         self::assertInstanceOf(UserRepositoryInterface::class, $users);
         self::assertInstanceOf(AgentTokenManager::class, $agentTokenManager);
 
+        $proposalConnection = new InMemoryConnection();
+        $proposalSchemaInstaller = new ProposalSchemaInstaller($proposalConnection);
+        self::assertFalse($proposalConnection->schema()->hasTable('phrame_proposals'));
+
         $command = new SiteInstallCommand(
             configStorage: new InMemoryConfigStorage(),
             snapshotStore: new InMemorySnapshotStore(),
             userSchemaInstaller: $userSchemaInstaller,
             entitySchemaInstaller: $entitySchemaInstaller,
+            proposalSchemaInstaller: $proposalSchemaInstaller,
             roles: $roles,
             users: $users,
             agentTokenManager: $agentTokenManager,
@@ -443,7 +451,9 @@ final class SiteInstallCommandTest extends TestCase
             'phrame_sessions',
             'phrame_entities',
             'phrame_entity_revisions',
+            'phrame_proposals',
         ], $capturedJson['schemas_installed']);
+        self::assertTrue($proposalConnection->schema()->hasTable('phrame_proposals'));
     }
 
     public function testSiteInstallCommandHasZeroSymfonyConsoleImports(): void

@@ -20,6 +20,7 @@ use PhrameCms\Database\Contract\ConnectionInterface;
 use PhrameCms\Database\DatabaseModule;
 use PhrameCms\Entity\EntityModule;
 use PhrameCms\Mcp\McpModule;
+use PhrameCms\Proposal\ProposalModule;
 use PhrameCms\Routing\RoutingModule;
 use PhrameCms\User\UserModule;
 use Psr\Clock\ClockInterface;
@@ -32,7 +33,7 @@ use RuntimeException;
 final class AppBootstrap
 {
     /**
-     * Boots the PhrameCMS Kernel with all 9 official modules plus any project-specific modules.
+     * Boots the PhrameCMS Kernel with all 10 official modules plus any project-specific modules.
      *
      * @param list<ModuleInterface> $extraModules
      */
@@ -56,6 +57,7 @@ final class AppBootstrap
             new RoutingModule(debug: $config->debug),
             new UserModule(),
             new EntityModule(),
+            new ProposalModule(),
             new ApiModule(),
             new McpModule(auditDefaultLimit: $config->mcpAuditDefaultLimit),
             new CliModule(),

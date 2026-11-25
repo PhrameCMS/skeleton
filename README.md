@@ -2,7 +2,7 @@
 
 Runnable PHP 8.5 starter project template for **PhrameCMS** (`composer create-project phramecms/skeleton`).
 
-Requires the [`phramecms/cms`](https://git.itsup.dk/PhrameCMS/cms) metapackage (bundling `core` and all 9 official modules) and provides thin, production-safe entrypoints to run a live PhrameCMS instance:
+Requires the [`phramecms/cms`](https://git.itsup.dk/PhrameCMS/cms) metapackage (bundling `core` and all 10 official modules) and provides thin, production-safe entrypoints to run a live PhrameCMS instance:
 
 - `public/index.php` — PSR-7/PSR-15 HTTP SAPI entrypoint (Admin UI at `/admin`, Headless REST API, OpenAPI 3.1, Streamable HTTP MCP)
 - `bin/phrame` — Structured CLI binary (`site:install`, `modules:list`, `op:list`, `op:describe`, `op:run`, `--json`)
@@ -182,6 +182,38 @@ curl -fsS -X POST http://127.0.0.1:8080/mcp \
   -H "Content-Type: application/json" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
 ```
+
+---
+
+## AI Change Proposals & Human Approval Queue
+
+PhrameCMS ships with `ProposalModule` wired out of the box so AI agents can stage sensitive configuration or schema changes without holding live write permissions, while human administrators review and approve them in `/admin/proposals`.
+
+### 1. Mint a propose-only AI Agent Token
+
+Grant `proposal.create`, `proposal.read`, and only the specific `propose.*` scopes the agent is allowed to stage (omit live write scopes and `proposal.review` — required by `proposal.approve` / `proposal.reject` — so the agent cannot mutate state directly or self-approve):
+
+```bash
+./bin/phrame site:install \
+  --issue-agent-token \
+  --agent-name=proposal-assistant \
+  --agent-scopes='schema.read,config.admin.settings.read,proposal.create,proposal.read,propose.config.admin.settings.write,propose.schema.modify' \
+  --json
+```
+
+### 2. Stage & track proposals over MCP
+
+Connect the token over Stdio (`./bin/phrame-mcp`) or Streamable HTTP (`POST /mcp`):
+
+- Call the `proposal.create` tool with the target operation, input payload, and a human-readable `reason` (PhrameCMS validates and dry-runs the change to generate a canonical diff and optimistic-concurrency `beforeHash`).
+- Read `phrame://proposals/pending` to inspect queued changes awaiting review, or `phrame://proposals/recent` to see approval outcomes and any human `review_note` feedback on rejected proposals.
+
+### 3. Review, approve, or reject in `/admin/proposals`
+
+Sign in to `/admin/proposals` as a human administrator to inspect each queued proposal's canonical diff, proposing agent display label, and human attribution:
+
+- **Approve**: Applies the staged operation live through `OperationBus`, records an immutable audit trail linking the proposal and approval, and rejects stale proposals with `409 Conflict` if the underlying state changed since staging.
+- **Reject**: Marks the proposal rejected with a `review_note` that the agent can immediately read back via `phrame://proposals/recent`.
 
 ---
 

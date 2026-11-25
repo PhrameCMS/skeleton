@@ -49,6 +49,10 @@
         {
             "type": "vcs",
             "url": "https://git.itsup.dk/PhrameCMS/admin.git"
+        },
+        {
+            "type": "vcs",
+            "url": "https://git.itsup.dk/PhrameCMS/proposal.git"
         }
     ],
     "require": {

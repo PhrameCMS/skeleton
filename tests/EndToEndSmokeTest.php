@@ -116,8 +116,9 @@ final class EndToEndSmokeTest extends TestCase
         self::assertSame('', $process->getErrorOutput());
         $modules = json_decode($process->getOutput(), true, 512, JSON_THROW_ON_ERROR);
         self::assertIsArray($modules);
-        self::assertCount(10, $modules);
+        self::assertCount(11, $modules);
         $names = array_column($modules, 'name');
+        self::assertContains('phrame.proposal', $names);
         self::assertContains('phrame.admin', $names);
         self::assertContains('phrame.app', $names);
         self::assertContains('phrame.cli', $names);
@@ -192,8 +193,9 @@ final class EndToEndSmokeTest extends TestCase
         self::assertSame('', $modulesProcess->getErrorOutput());
         $modules = json_decode($modulesProcess->getOutput(), true, 512, JSON_THROW_ON_ERROR);
         self::assertIsArray($modules);
-        self::assertCount(10, $modules);
+        self::assertCount(11, $modules);
         $moduleNames = array_column($modules, 'name');
+        self::assertContains('phrame.proposal', $moduleNames);
         self::assertContains('phrame.admin', $moduleNames);
         self::assertContains('phrame.app', $moduleNames);
 

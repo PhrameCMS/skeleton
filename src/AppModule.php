@@ -14,6 +14,8 @@ use PhrameCms\Core\Contract\ModuleInterface;
 use PhrameCms\Database\DatabaseModule;
 use PhrameCms\Entity\EntityModule;
 use PhrameCms\Entity\Storage\EntitySchemaInstaller;
+use PhrameCms\Proposal\ProposalModule;
+use PhrameCms\Proposal\Storage\ProposalSchemaInstaller;
 use PhrameCms\User\Contract\RoleRepositoryInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
 use PhrameCms\User\Schema\UserSchemaInstaller;
@@ -45,6 +47,7 @@ final readonly class AppModule implements ModuleInterface
             ConfigModule::NAME,
             UserModule::NAME,
             EntityModule::NAME,
+            ProposalModule::NAME,
             'phrame.cli',
         ];
     }
@@ -58,6 +61,7 @@ final readonly class AppModule implements ModuleInterface
                 snapshotStore: self::resolveTyped($container, SnapshotStoreInterface::class),
                 userSchemaInstaller: self::resolveTyped($container, UserSchemaInstaller::class),
                 entitySchemaInstaller: self::resolveTyped($container, EntitySchemaInstaller::class),
+                proposalSchemaInstaller: self::resolveTyped($container, ProposalSchemaInstaller::class),
                 roles: self::resolveTyped($container, RoleRepositoryInterface::class),
                 users: self::resolveTyped($container, UserRepositoryInterface::class),
                 agentTokenManager: self::resolveTyped($container, AgentTokenManager::class),

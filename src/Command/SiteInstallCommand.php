@@ -18,6 +18,7 @@ use PhrameCms\Core\Exception\ValidationException;
 use PhrameCms\Core\Schema\ValidationError;
 use PhrameCms\Core\Schema\ValidationResult;
 use PhrameCms\Entity\Storage\EntitySchemaInstaller;
+use PhrameCms\Proposal\Storage\ProposalSchemaInstaller;
 use PhrameCms\User\Contract\RoleRepositoryInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
 use PhrameCms\User\Model\Role;
@@ -42,6 +43,7 @@ final readonly class SiteInstallCommand implements CommandInterface
         private SnapshotStoreInterface $snapshotStore,
         private UserSchemaInstaller $userSchemaInstaller,
         private EntitySchemaInstaller $entitySchemaInstaller,
+        private ProposalSchemaInstaller $proposalSchemaInstaller,
         private RoleRepositoryInterface $roles,
         private UserRepositoryInterface $users,
         private AgentTokenManager $agentTokenManager,
@@ -225,6 +227,9 @@ final readonly class SiteInstallCommand implements CommandInterface
         $this->entitySchemaInstaller->install();
         $installed[] = $this->entitySchemaInstaller->entitiesTable();
         $installed[] = $this->entitySchemaInstaller->revisionsTable();
+
+        $this->proposalSchemaInstaller->install();
+        $installed[] = $this->proposalSchemaInstaller->tableName();
 
         return $installed;
     }
