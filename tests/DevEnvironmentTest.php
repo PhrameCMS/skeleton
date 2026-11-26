@@ -252,8 +252,45 @@ final class DevEnvironmentTest extends TestCase
         self::assertStringContainsString('try_files $uri /index.php$is_args$args;', $nginxConf);
         self::assertStringContainsString('fastcgi_pass php:9000;', $nginxConf);
         self::assertStringContainsString('fastcgi_param HTTP_AUTHORIZATION $http_authorization if_not_empty;', $nginxConf);
-        self::assertStringContainsString('location ~ /\. {', $nginxConf);
+        self::assertStringContainsString('location ~ /\.(?!well-known(?:/|$)) {', $nginxConf);
         self::assertStringContainsString('deny all;', $nginxConf);
+
+        // Verify the Nginx dotfile deny regex blocks hidden files (including dotfiles under /.well-known/)
+        // while allowing /.well-known/ discovery endpoints through to the application.
+        self::assertSame(1, preg_match('/location\s+~\s+(\S+)\s*\{/', $nginxConf, $matches));
+        $pattern = $matches[1] ?? '';
+        self::assertNotSame('', $pattern);
+        $dotfileRegex = '#' . $pattern . '#';
+
+        foreach ([
+            '/.env',
+            '/.git/HEAD',
+            '/.htaccess',
+            '/.well-known-fake',
+            '/.well-known/.env',
+            '/sub/.hidden',
+        ] as $deniedPath) {
+            self::assertSame(
+                1,
+                preg_match($dotfileRegex, $deniedPath),
+                sprintf('Expected Nginx dotfile deny rule to block "%s".', $deniedPath),
+            );
+        }
+
+        foreach ([
+            '/.well-known',
+            '/.well-known/oauth-protected-resource',
+            '/.well-known/oauth-protected-resource/mcp',
+            '/.well-known/oauth-authorization-server',
+            '/.well-known/openid-configuration',
+            '/.well-known/acme-challenge/token123',
+        ] as $allowedPath) {
+            self::assertSame(
+                0,
+                preg_match($dotfileRegex, $allowedPath),
+                sprintf('Expected Nginx dotfile deny rule to allow "%s".', $allowedPath),
+            );
+        }
 
         $dockerfile = file_get_contents($this->projectRoot . '/docker-dev/php/Dockerfile');
         self::assertIsString($dockerfile);
