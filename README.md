@@ -5,7 +5,7 @@ Runnable PHP 8.5 starter project template for **PhrameCMS** (`composer create-pr
 Requires the [`phramecms/cms`](https://git.itsup.dk/PhrameCMS/cms) metapackage (bundling `core` and all 10 official modules) and provides thin, production-safe entrypoints to run a live PhrameCMS instance:
 
 - `public/index.php` — PSR-7/PSR-15 HTTP SAPI entrypoint (Admin UI at `/admin`, Headless REST API, OpenAPI 3.1, Streamable HTTP MCP)
-- `bin/phrame` — Structured CLI binary (`site:install`, `schema:install`, `user:password`, `modules:list`, `op:list`, `op:describe`, `op:run`, `--json`)
+- `bin/phrame` — Structured CLI binary (`site:install`, `schema:install`, `user:login`, `user:password`, `modules:list`, `op:list`, `op:describe`, `op:run`, `--json`)
 - `bin/phrame-mcp` — Deny-by-default authenticated Stdio MCP server for local AI agents
 - `bin/dev` & `docker-dev/` — Optional local-development-only Docker Compose setup (`nginx` + `php:8.5-fpm-alpine`) with selectable database backend overlays (safe to delete if unused)
 - `config/modules.php` — Declarative project-local module registry (auto-loaded across HTTP, CLI, and MCP)
@@ -312,7 +312,11 @@ To idempotently install tables for newly added modules on an existing site witho
 ./bin/phrame schema:install --json
 ```
 
-### 4. Resetting a user password via CLI
+---
+
+## User Administration CLI Commands
+
+### Resetting a user password (`user:password`)
 
 Use `./bin/phrame user:password <username-or-id>` to set or reset a user's password via `OperationBus` (`user.set_password`, revoking existing sessions by default):
 
@@ -325,6 +329,21 @@ printf 'MyNewStrongPassword123!\n' | ./bin/phrame user:password admin --password
 
 # Set an explicit password while keeping existing sessions active
 ./bin/phrame user:password admin --password='MyNewStrongPassword123!' --keep-sessions
+```
+
+### Generating a one-time Admin login link (`user:login`)
+
+Use `./bin/phrame user:login [username|email|id]` (defaults to `admin`) to mint a short-lived, single-use Admin UI login URL:
+
+```bash
+# Default admin account (uses PHRAME_BASE_URL or http://127.0.0.1:<PHRAME_HTTP_PORT>)
+./bin/phrame user:login
+
+# Target a specific user with custom base URL, TTL, and destination
+./bin/phrame user:login editor --uri=https://cms.example.com --ttl=300 --redirect=/admin/content
+
+# Machine-readable JSON output
+./bin/phrame user:login --json
 ```
 
 ---
@@ -365,6 +384,7 @@ Add `--json` to any command for structured JSON output, or `--actor-id=<admin-us
 | `PHRAME_MCP_TOKEN` | *(unset)* | Scoped AI Agent Token used by `bin/phrame-mcp` when `--token` is not passed |
 | `PHRAME_MCP_AUDIT_DEFAULT_LIMIT` | `100` | Default entry limit returned by MCP audit resources |
 | `PHRAME_HTTP_PORT` | `8080` | Host port bound by `nginx` in `docker-dev/compose.yaml` |
+| `PHRAME_BASE_URL` | `http://127.0.0.1:<PHRAME_HTTP_PORT>` | Optional public base URL used by CLI commands such as `user:login` |
 | `PHRAME_UID` | `1000` (host `id -u` via `bin/dev`) | Non-root UID used by the `php` container in `docker-dev/compose.yaml` |
 | `PHRAME_GID` | `1000` (host `id -g` via `bin/dev`) | Non-root GID used by the `php` container in `docker-dev/compose.yaml` |
 | `PHRAME_DB_NAME` | `phrame` | Local Docker dev database name for Postgres/MariaDB overlays |

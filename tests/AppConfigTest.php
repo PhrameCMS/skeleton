@@ -24,6 +24,9 @@ final class AppConfigTest extends TestCase
         self::assertNull($config->adminTemplatesDir);
         self::assertNull($config->adminAssetsDir);
         self::assertTrue($config->discoverComposerModules);
+        self::assertNull($config->baseUrl);
+        self::assertSame(8080, $config->httpPort);
+        self::assertSame('http://127.0.0.1:8080', $config->resolvedBaseUrl());
     }
 
     public function testOverridesFromEnvironment(): void
@@ -48,6 +51,20 @@ final class AppConfigTest extends TestCase
         self::assertSame('/etc/phrame/templates/admin', $config->adminTemplatesDir);
         self::assertSame('/etc/phrame/assets/admin', $config->adminAssetsDir);
         self::assertFalse($config->discoverComposerModules);
+
+        $withBaseUrl = AppConfig::fromEnvironment('/srv/phrame', [
+            'PHRAME_BASE_URL' => ' https://cms.example.com/ ',
+            'PHRAME_HTTP_PORT' => '8090',
+        ]);
+        self::assertSame('https://cms.example.com', $withBaseUrl->baseUrl);
+        self::assertSame(8090, $withBaseUrl->httpPort);
+        self::assertSame('https://cms.example.com', $withBaseUrl->resolvedBaseUrl());
+
+        $withPortOnly = AppConfig::fromEnvironment('/srv/phrame', [
+            'PHRAME_HTTP_PORT' => '8090',
+        ]);
+        self::assertNull($withPortOnly->baseUrl);
+        self::assertSame('http://127.0.0.1:8090', $withPortOnly->resolvedBaseUrl());
     }
 
     public function testBlankEnvironmentOverridesFallBackToDefaults(): void
@@ -71,6 +88,9 @@ final class AppConfigTest extends TestCase
         self::assertNull($config->adminTemplatesDir);
         self::assertNull($config->adminAssetsDir);
         self::assertTrue($config->discoverComposerModules);
+        self::assertNull($config->baseUrl);
+        self::assertSame(8080, $config->httpPort);
+        self::assertSame('http://127.0.0.1:8080', $config->resolvedBaseUrl());
     }
 
     public function testAutoDetectsExistingAdminOverrideDirectories(): void
@@ -179,6 +199,9 @@ final class AppConfigTest extends TestCase
         self::assertNull($config->adminTemplatesDir);
         self::assertNull($config->adminAssetsDir);
         self::assertTrue($config->discoverComposerModules);
+        self::assertNull($config->baseUrl);
+        self::assertSame(8080, $config->httpPort);
+        self::assertSame('http://127.0.0.1:8080', $config->resolvedBaseUrl());
     }
 
     public function testConstructorPreservesExplicitAdminOverrideDirs(): void

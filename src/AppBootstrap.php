@@ -69,7 +69,7 @@ final class AppBootstrap
                 templateOverridePaths: $config->adminTemplatesDir !== null ? [$config->adminTemplatesDir] : [],
                 assetsOverrideDir: $config->adminAssetsDir,
             ),
-            new AppModule(),
+            new AppModule(defaultBaseUrl: $config->resolvedBaseUrl()),
         ];
 
         $modules = ModuleDiscovery::discover($config, $builtInModules, $extraModules);

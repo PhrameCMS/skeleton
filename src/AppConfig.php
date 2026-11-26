@@ -12,6 +12,9 @@ use InvalidArgumentException;
 final readonly class AppConfig
 {
     public const int DEFAULT_MCP_AUDIT_LIMIT = 100;
+    public const int DEFAULT_HTTP_PORT = 8080;
+
+    public ?string $baseUrl;
 
     public function __construct(
         public string $projectRoot,
@@ -23,6 +26,8 @@ final readonly class AppConfig
         public ?string $adminTemplatesDir = null,
         public ?string $adminAssetsDir = null,
         public bool $discoverComposerModules = true,
+        ?string $baseUrl = null,
+        public int $httpPort = self::DEFAULT_HTTP_PORT,
     ) {
         if (trim($this->projectRoot) === '') {
             throw new InvalidArgumentException('Project root path cannot be empty.');
@@ -50,6 +55,20 @@ final readonly class AppConfig
         if ($this->adminAssetsDir !== null && trim($this->adminAssetsDir) === '') {
             throw new InvalidArgumentException('Admin assets override directory cannot be empty.');
         }
+
+        if ($this->httpPort < 1 || $this->httpPort > 65535) {
+            throw new InvalidArgumentException(sprintf(
+                'HTTP port must be between 1 and 65535, got %d.',
+                $this->httpPort,
+            ));
+        }
+
+        $this->baseUrl = $baseUrl !== null ? self::normalizeBaseUrl($baseUrl) : null;
+    }
+
+    public function resolvedBaseUrl(): string
+    {
+        return $this->baseUrl ?? sprintf('http://127.0.0.1:%d', $this->httpPort);
     }
 
     /**
@@ -93,6 +112,24 @@ final readonly class AppConfig
             $mcpAuditDefaultLimit = $parsedLimit;
         }
 
+        $baseUrl = null;
+        if (isset($env['PHRAME_BASE_URL']) && trim($env['PHRAME_BASE_URL']) !== '') {
+            $baseUrl = self::normalizeBaseUrl($env['PHRAME_BASE_URL']);
+        }
+
+        $httpPort = self::DEFAULT_HTTP_PORT;
+        if (isset($env['PHRAME_HTTP_PORT']) && trim($env['PHRAME_HTTP_PORT']) !== '') {
+            $rawPort = trim($env['PHRAME_HTTP_PORT']);
+            $parsedPort = filter_var($rawPort, FILTER_VALIDATE_INT);
+            if ($parsedPort === false || $parsedPort < 1 || $parsedPort > 65535) {
+                throw new InvalidArgumentException(sprintf(
+                    'Invalid PHRAME_HTTP_PORT value "%s"; expected an integer between 1 and 65535.',
+                    $rawPort,
+                ));
+            }
+            $httpPort = $parsedPort;
+        }
+
         return new self(
             projectRoot: $normalizedRoot,
             dsn: $dsn,
@@ -103,7 +140,30 @@ final readonly class AppConfig
             adminTemplatesDir: $adminTemplatesDir,
             adminAssetsDir: $adminAssetsDir,
             discoverComposerModules: $discoverComposerModules,
+            baseUrl: $baseUrl,
+            httpPort: $httpPort,
         );
+    }
+
+    private static function normalizeBaseUrl(string $rawUrl): string
+    {
+        $trimmed = trim($rawUrl);
+        if ($trimmed === '') {
+            throw new InvalidArgumentException('Base URL cannot be empty.');
+        }
+
+        $parts = parse_url($trimmed);
+        $scheme = is_array($parts) && isset($parts['scheme']) ? strtolower($parts['scheme']) : '';
+        $host = is_array($parts) && isset($parts['host']) ? $parts['host'] : '';
+
+        if (!in_array($scheme, ['http', 'https'], true) || $host === '') {
+            throw new InvalidArgumentException(sprintf(
+                'Invalid base URL "%s"; expected an http:// or https:// URL with a host.',
+                $trimmed,
+            ));
+        }
+
+        return rtrim($trimmed, '/');
     }
 
     private static function resolveOptionalDirectory(?string $envValue, string $defaultDirectory): ?string
