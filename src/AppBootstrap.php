@@ -26,6 +26,7 @@ use PhrameCms\User\UserModule;
 use Psr\Clock\ClockInterface;
 use Psr\Container\ContainerInterface;
 use RuntimeException;
+use SensitiveParameter;
 
 /**
  * Environment-driven Kernel factory for PhrameCMS skeleton applications.
@@ -80,7 +81,7 @@ final class AppBootstrap
         return $kernel;
     }
 
-    private static function ensureSqliteParentDirectory(string $dsn): void
+    private static function ensureSqliteParentDirectory(#[SensitiveParameter] string $dsn): void
     {
         $path = self::extractSqliteFilePath($dsn);
         if ($path === null) {
@@ -97,7 +98,7 @@ final class AppBootstrap
         }
     }
 
-    private static function extractSqliteFilePath(string $dsn): ?string
+    private static function extractSqliteFilePath(#[SensitiveParameter] string $dsn): ?string
     {
         if (preg_match('/^(?:pdo[-_])?sqlite3?:(.*)$/i', trim($dsn), $matches) !== 1) {
             return null;

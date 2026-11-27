@@ -51,9 +51,15 @@ final class EnvLoaderTest extends TestCase
             'PHRAME_DSN=sqlite:var/phrame.sqlite',
             'EMPTY_VALUE=',
             'WHITESPACE_ONLY=   ',
+            'EMPTY_WITH_SPACE_COMMENT= # comment',
+            'EMPTY_WITH_SPACES_TRAILING=   # trailing',
+            "EMPTY_WITH_TAB_COMMENT=\t# tab comment",
             'WITH_INLINE_COMMENT=hello world # trailing comment',
             "WITH_TAB_COMMENT=hello tab\t# trailing tab comment",
+            'LEADING_SPACE_WITH_COMMENT=  foo  # comment',
+            'UNQUOTED_WITH_COMMENT=foo # comment',
             'HASH_AT_START=#ff00aa',
+            'HASH_AT_START_WITH_COMMENT=#ff00aa # accent',
             'KEEP_HASH_WITHOUT_SPACE=foo#bar',
             'DUPLICATE_KEY=first',
             'DUPLICATE_KEY=second',
@@ -69,9 +75,15 @@ final class EnvLoaderTest extends TestCase
             'PHRAME_DSN' => 'sqlite:var/phrame.sqlite',
             'EMPTY_VALUE' => '',
             'WHITESPACE_ONLY' => '',
+            'EMPTY_WITH_SPACE_COMMENT' => '',
+            'EMPTY_WITH_SPACES_TRAILING' => '',
+            'EMPTY_WITH_TAB_COMMENT' => '',
             'WITH_INLINE_COMMENT' => 'hello world',
             'WITH_TAB_COMMENT' => 'hello tab',
+            'LEADING_SPACE_WITH_COMMENT' => 'foo',
+            'UNQUOTED_WITH_COMMENT' => 'foo',
             'HASH_AT_START' => '#ff00aa',
+            'HASH_AT_START_WITH_COMMENT' => '#ff00aa',
             'KEEP_HASH_WITHOUT_SPACE' => 'foo#bar',
             'DUPLICATE_KEY' => 'second',
             'EXPORTED_KEY' => 'exported_value',
@@ -85,10 +97,14 @@ final class EnvLoaderTest extends TestCase
             'DOUBLE_QUOTED="hello \"world\"\r\nline2\t\\end" # comment after quote',
             'DOUBLE_EMPTY=""',
             'DOUBLE_HASH="value # not a comment"',
+            'DOUBLE_LEADING_SPACE_HASH=" # keep"',
+            'DOUBLE_WITH_PRE_SPACE= " # keep"',
             'DOUBLE_UNKNOWN_ESCAPE="keep \x literal"',
             'DOUBLE_UNCLOSED="still parsed',
             "SINGLE_QUOTED='literal \\n # value' # trailing comment",
             "SINGLE_EMPTY=''",
+            "SINGLE_LEADING_SPACE_HASH=' # keep'",
+            "SINGLE_WITH_PRE_SPACE= ' # keep'",
             "SINGLE_UNCLOSED='still parsed",
         ]));
 
@@ -97,10 +113,14 @@ final class EnvLoaderTest extends TestCase
         self::assertSame("hello \"world\"\r\nline2\t\\end", $loaded['DOUBLE_QUOTED']);
         self::assertSame('', $loaded['DOUBLE_EMPTY']);
         self::assertSame('value # not a comment', $loaded['DOUBLE_HASH']);
+        self::assertSame(' # keep', $loaded['DOUBLE_LEADING_SPACE_HASH']);
+        self::assertSame(' # keep', $loaded['DOUBLE_WITH_PRE_SPACE']);
         self::assertSame('keep \x literal', $loaded['DOUBLE_UNKNOWN_ESCAPE']);
         self::assertSame('still parsed', $loaded['DOUBLE_UNCLOSED']);
         self::assertSame('literal \n # value', $loaded['SINGLE_QUOTED']);
         self::assertSame('', $loaded['SINGLE_EMPTY']);
+        self::assertSame(' # keep', $loaded['SINGLE_LEADING_SPACE_HASH']);
+        self::assertSame(' # keep', $loaded['SINGLE_WITH_PRE_SPACE']);
         self::assertSame('still parsed', $loaded['SINGLE_UNCLOSED']);
     }
 

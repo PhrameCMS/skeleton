@@ -6,15 +6,18 @@ namespace App\Tests\Command;
 
 use App\AppBootstrap;
 use App\AppConfig;
+use App\Command\UserLoginCommand;
 use DateTimeImmutable;
 use DateTimeZone;
 use Nyholm\Psr7\Factory\Psr17Factory;
 use PhrameCms\Cli\CliApplication;
 use PhrameCms\Cli\ExitCode;
 use PhrameCms\Routing\HttpKernel;
+use PhrameCms\User\Contract\OneTimeLoginManagerInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
 use PhrameCms\User\Http\SessionCookie;
 use PhrameCms\User\Model\User;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
@@ -234,6 +237,97 @@ final class UserLoginCommandTest extends TestCase
             self::assertSame(ExitCode::ValidationError, $redirExit);
             self::assertFalse($this->decodeJson($redirOut)['ok']);
         }
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function invalidUriOptionProvider(): iterable
+    {
+        yield 'empty' => [''];
+        yield 'whitespace only' => ['   '];
+        yield 'unsupported scheme' => ['ftp://invalid.example'];
+        yield 'query string' => ['https://cms.example.com?foo=1'];
+        yield 'fragment' => ['https://cms.example.com#section'];
+        yield 'userinfo' => ['https://user:pass@cms.example.com'];
+        yield 'malformed port' => ['https://cms.example.com:70000'];
+    }
+
+    #[DataProvider('invalidUriOptionProvider')]
+    public function testRejectsInvalidUriOptionsWithValidationError(string $invalidUri): void
+    {
+        $env = $this->bootInstalledSite();
+
+        [$exitCode, $stdout] = $this->runCli($env['cli'], [
+            'bin/phrame',
+            'user:login',
+            'admin',
+            '--uri=' . $invalidUri,
+            '--json',
+        ]);
+
+        self::assertSame(ExitCode::ValidationError, $exitCode);
+        $payload = $this->decodeJson($stdout);
+        self::assertFalse($payload['ok']);
+        self::assertIsArray($payload['error'] ?? null);
+        self::assertSame('validation_error', $payload['error']['code'] ?? null);
+        self::assertIsString($payload['error']['message'] ?? null);
+        self::assertStringContainsString('Invalid --uri value', $payload['error']['message']);
+    }
+
+    public function testAcceptsValidUriWithPortAndSubpathAndStripsTrailingSlash(): void
+    {
+        $env = $this->bootInstalledSite();
+
+        [$exitCode, $stdout, $stderr] = $this->runCli($env['cli'], [
+            'bin/phrame',
+            'user:login',
+            'admin',
+            '--uri=  https://cms.example.com:8443/subpath/  ',
+            '--json',
+        ]);
+
+        self::assertSame(ExitCode::Ok, $exitCode);
+        self::assertSame('', $stderr);
+        $payload = $this->decodeJson($stdout);
+        self::assertTrue($payload['ok']);
+        self::assertIsString($payload['url'] ?? null);
+        self::assertStringStartsWith('https://cms.example.com:8443/subpath/admin/login/one-time/', $payload['url']);
+    }
+
+    public function testRejectsInvalidDefaultBaseUrl(): void
+    {
+        $kernel = AppBootstrap::boot(new AppConfig(
+            projectRoot: $this->tempDir,
+            dsn: 'memory://',
+            configSyncDir: $this->tempDir . '/config/sync',
+        ));
+        $container = $kernel->container();
+        $users = $container->get(UserRepositoryInterface::class);
+        $oneTimeLoginManager = $container->get(OneTimeLoginManagerInterface::class);
+        self::assertInstanceOf(UserRepositoryInterface::class, $users);
+        self::assertInstanceOf(OneTimeLoginManagerInterface::class, $oneTimeLoginManager);
+
+        $command = new UserLoginCommand(
+            users: $users,
+            oneTimeLoginManager: $oneTimeLoginManager,
+            defaultBaseUrl: 'https://cms.example.com?foo=1',
+        );
+        $cli = new CliApplication([$command]);
+
+        [$exitCode, $raw] = $this->runCli($cli, [
+            'bin/phrame',
+            'user:login',
+            '--json',
+        ]);
+
+        self::assertSame(ExitCode::ValidationError, $exitCode);
+        $payload = $this->decodeJson($raw);
+        self::assertFalse($payload['ok']);
+        self::assertIsArray($payload['error'] ?? null);
+        self::assertSame('validation_error', $payload['error']['code'] ?? null);
+        self::assertIsString($payload['error']['message'] ?? null);
+        self::assertStringContainsString('query strings and fragments are not allowed', $payload['error']['message']);
     }
 
     /**

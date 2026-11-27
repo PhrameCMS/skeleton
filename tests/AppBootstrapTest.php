@@ -36,6 +36,8 @@ use Psr\Container\ContainerInterface;
 use Psr\Http\Message\ResponseInterface;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
+use ReflectionMethod;
+use SensitiveParameter;
 use SplFileInfo;
 
 final class AppBootstrapTest extends TestCase
@@ -714,6 +716,20 @@ final class AppBootstrapTest extends TestCase
         $disabledKernel = AppBootstrap::boot($disabledConfig);
         self::assertCount(11, $disabledKernel->modules());
         self::assertFalse($disabledKernel->container()->has('acme.widgets.greeting'));
+    }
+
+    public function testSqliteHelpersMarkDsnAsSensitiveParameter(): void
+    {
+        foreach (['ensureSqliteParentDirectory', 'extractSqliteFilePath'] as $methodName) {
+            $method = new ReflectionMethod(AppBootstrap::class, $methodName);
+            $parameters = $method->getParameters();
+            self::assertCount(1, $parameters);
+            self::assertSame('dsn', $parameters[0]->getName());
+            self::assertNotEmpty(
+                $parameters[0]->getAttributes(SensitiveParameter::class),
+                sprintf('Expected #[SensitiveParameter] on %s($dsn).', $methodName),
+            );
+        }
     }
 
     /**

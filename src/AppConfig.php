@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App;
 
 use InvalidArgumentException;
+use SensitiveParameter;
 
 /**
  * Immutable application runtime configuration derived from environment variables.
@@ -18,6 +19,7 @@ final readonly class AppConfig
 
     public function __construct(
         public string $projectRoot,
+        #[SensitiveParameter]
         public string $dsn,
         public string $configSyncDir,
         public bool $debug = false,
@@ -76,8 +78,11 @@ final readonly class AppConfig
      *
      * @param array<string, string> $env
      */
-    public static function fromEnvironment(string $projectRoot, array $env = []): self
-    {
+    public static function fromEnvironment(
+        string $projectRoot,
+        #[SensitiveParameter]
+        array $env = [],
+    ): self {
         $normalizedRoot = self::normalizeRoot($projectRoot);
         $pathPrefix = $normalizedRoot === '/' ? '' : $normalizedRoot;
 
@@ -145,7 +150,7 @@ final readonly class AppConfig
         );
     }
 
-    private static function normalizeBaseUrl(string $rawUrl): string
+    public static function normalizeBaseUrl(string $rawUrl): string
     {
         $trimmed = trim($rawUrl);
         if ($trimmed === '') {
@@ -153,12 +158,33 @@ final readonly class AppConfig
         }
 
         $parts = parse_url($trimmed);
-        $scheme = is_array($parts) && isset($parts['scheme']) ? strtolower($parts['scheme']) : '';
-        $host = is_array($parts) && isset($parts['host']) ? $parts['host'] : '';
+        if (!is_array($parts)) {
+            throw new InvalidArgumentException(sprintf(
+                'Invalid base URL "%s"; malformed URL.',
+                $trimmed,
+            ));
+        }
+
+        $scheme = isset($parts['scheme']) ? strtolower($parts['scheme']) : '';
+        $host = $parts['host'] ?? '';
 
         if (!in_array($scheme, ['http', 'https'], true) || $host === '') {
             throw new InvalidArgumentException(sprintf(
                 'Invalid base URL "%s"; expected an http:// or https:// URL with a host.',
+                $trimmed,
+            ));
+        }
+
+        if (isset($parts['user']) || isset($parts['pass'])) {
+            throw new InvalidArgumentException(sprintf(
+                'Invalid base URL "%s"; userinfo is not allowed.',
+                $trimmed,
+            ));
+        }
+
+        if (isset($parts['query']) || isset($parts['fragment'])) {
+            throw new InvalidArgumentException(sprintf(
+                'Invalid base URL "%s"; query strings and fragments are not allowed.',
                 $trimmed,
             ));
         }

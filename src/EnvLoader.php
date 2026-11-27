@@ -95,7 +95,7 @@ final class EnvLoader
                 continue;
             }
 
-            $rawValue = ltrim(substr($line, $separatorPos + 1));
+            $rawValue = substr($line, $separatorPos + 1);
             $result[$key] = self::parseValue($rawValue);
         }
 
@@ -104,28 +104,29 @@ final class EnvLoader
 
     private static function parseValue(string $rawValue): string
     {
-        if ($rawValue === '') {
+        $trimmed = ltrim($rawValue);
+        if ($trimmed === '') {
             return '';
         }
 
-        $firstChar = $rawValue[0];
+        $firstChar = $trimmed[0];
 
         if ($firstChar === '"') {
-            return self::parseDoubleQuoted($rawValue);
+            return self::parseDoubleQuoted($trimmed);
         }
 
         if ($firstChar === "'") {
-            return self::parseSingleQuoted($rawValue);
+            return self::parseSingleQuoted($trimmed);
         }
 
         $length = strlen($rawValue);
         for ($i = 0; $i < $length; $i++) {
             if ($rawValue[$i] === '#' && $i > 0 && ($rawValue[$i - 1] === ' ' || $rawValue[$i - 1] === "\t")) {
-                return rtrim(substr($rawValue, 0, $i));
+                return trim(substr($rawValue, 0, $i));
             }
         }
 
-        return rtrim($rawValue);
+        return $trimmed;
     }
 
     private static function parseDoubleQuoted(string $rawValue): string

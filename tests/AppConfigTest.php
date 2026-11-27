@@ -8,6 +8,9 @@ use App\AppConfig;
 use InvalidArgumentException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use ReflectionMethod;
+use SensitiveParameter;
+use SensitiveParameterValue;
 
 final class AppConfigTest extends TestCase
 {
@@ -78,6 +81,8 @@ final class AppConfigTest extends TestCase
             'PHRAME_ADMIN_TEMPLATES_DIR' => '   ',
             'PHRAME_ADMIN_ASSETS_DIR' => '',
             'PHRAME_DISCOVER_COMPOSER_MODULES' => '   ',
+            'PHRAME_BASE_URL' => '   ',
+            'PHRAME_HTTP_PORT' => '',
         ]);
 
         self::assertSame('sqlite:/srv/phrame/var/phrame.sqlite', $config->dsn);
@@ -282,5 +287,185 @@ final class AppConfigTest extends TestCase
         self::assertSame('/config/sync', $config->configSyncDir);
         self::assertSame('/', $multiSlash->projectRoot);
         self::assertSame(1, $multiSlash->mcpAuditDefaultLimit);
+    }
+
+    public function testSensitiveParameterAttributesOnConstructorAndFromEnvironment(): void
+    {
+        $constructor = new ReflectionMethod(AppConfig::class, '__construct');
+        $dsnParam = null;
+        foreach ($constructor->getParameters() as $parameter) {
+            if ($parameter->getName() === 'dsn') {
+                $dsnParam = $parameter;
+                break;
+            }
+        }
+        self::assertNotNull($dsnParam);
+        self::assertNotEmpty($dsnParam->getAttributes(SensitiveParameter::class));
+
+        $fromEnvironment = new ReflectionMethod(AppConfig::class, 'fromEnvironment');
+        $envParam = null;
+        foreach ($fromEnvironment->getParameters() as $parameter) {
+            if ($parameter->getName() === 'env') {
+                $envParam = $parameter;
+                break;
+            }
+        }
+        self::assertNotNull($envParam);
+        self::assertNotEmpty($envParam->getAttributes(SensitiveParameter::class));
+
+        if (!filter_var(ini_get('zend.exception_ignore_args'), FILTER_VALIDATE_BOOL)) {
+            try {
+                new AppConfig('/srv/phrame', 'postgres://user:supersecret@db.local/phrame', '/srv/phrame/config/sync', httpPort: 0);
+                self::fail('Expected InvalidArgumentException for invalid httpPort.');
+            } catch (InvalidArgumentException $e) {
+                $trace = $e->getTrace();
+                self::assertNotEmpty($trace);
+                self::assertSame('__construct', $trace[0]['function']);
+                self::assertIsArray($trace[0]['args'] ?? null);
+                self::assertInstanceOf(SensitiveParameterValue::class, $trace[0]['args'][1] ?? null);
+            }
+
+            try {
+                AppConfig::fromEnvironment('/srv/phrame', [
+                    'PHRAME_MCP_TOKEN' => 'secret-token-value',
+                    'PHRAME_HTTP_PORT' => 'invalid',
+                ]);
+                self::fail('Expected InvalidArgumentException for invalid PHRAME_HTTP_PORT.');
+            } catch (InvalidArgumentException $e) {
+                $trace = $e->getTrace();
+                self::assertNotEmpty($trace);
+                self::assertSame('fromEnvironment', $trace[0]['function']);
+                self::assertIsArray($trace[0]['args'] ?? null);
+                self::assertInstanceOf(SensitiveParameterValue::class, $trace[0]['args'][1] ?? null);
+            }
+        }
+    }
+
+    /**
+     * @return iterable<string, array{string, string}>
+     */
+    public static function validBaseUrlProvider(): iterable
+    {
+        yield 'https without trailing slash' => ['https://cms.example.com', 'https://cms.example.com'];
+        yield 'trimmed with trailing slash' => ['  https://cms.example.com/  ', 'https://cms.example.com'];
+        yield 'uppercase scheme with port and subpath' => ['HTTPS://cms.example.com:8443/subpath/', 'HTTPS://cms.example.com:8443/subpath'];
+        yield 'http loopback with port' => ['http://127.0.0.1:8080', 'http://127.0.0.1:8080'];
+        yield 'ipv6 host with port and trailing slash' => ['https://[::1]:8443/', 'https://[::1]:8443'];
+    }
+
+    #[DataProvider('validBaseUrlProvider')]
+    public function testAcceptsValidBaseUrlsAndStripsTrailingSlashes(string $rawUrl, string $expected): void
+    {
+        self::assertSame($expected, AppConfig::normalizeBaseUrl($rawUrl));
+
+        $fromEnv = AppConfig::fromEnvironment('/srv/phrame', ['PHRAME_BASE_URL' => $rawUrl]);
+        self::assertSame($expected, $fromEnv->baseUrl);
+        self::assertSame($expected, $fromEnv->resolvedBaseUrl());
+
+        $fromCtor = new AppConfig('/srv/phrame', 'memory://', '/srv/phrame/config/sync', baseUrl: $rawUrl);
+        self::assertSame($expected, $fromCtor->baseUrl);
+    }
+
+    /**
+     * @return iterable<string, array{string, string}>
+     */
+    public static function invalidBaseUrlProvider(): iterable
+    {
+        yield 'empty string' => ['', 'Base URL cannot be empty.'];
+        yield 'whitespace only' => ['   ', 'Base URL cannot be empty.'];
+        yield 'malformed port' => ['https://cms.example.com:70000', 'malformed URL'];
+        yield 'malformed triple slash' => ['https:///no-host', 'malformed URL'];
+        yield 'unsupported ftp scheme' => ['ftp://cms.example.com', 'expected an http:// or https:// URL with a host'];
+        yield 'missing scheme' => ['cms.example.com', 'expected an http:// or https:// URL with a host'];
+        yield 'missing host with scheme' => ['http:/relative', 'expected an http:// or https:// URL with a host'];
+        yield 'query string' => ['https://cms.example.com?foo=1', 'query strings and fragments are not allowed'];
+        yield 'query string after path' => ['https://cms.example.com/?foo=1', 'query strings and fragments are not allowed'];
+        yield 'empty query marker' => ['https://cms.example.com?', 'query strings and fragments are not allowed'];
+        yield 'fragment' => ['https://cms.example.com#section', 'query strings and fragments are not allowed'];
+        yield 'fragment after path' => ['https://cms.example.com/#frag', 'query strings and fragments are not allowed'];
+        yield 'empty fragment marker' => ['https://cms.example.com#', 'query strings and fragments are not allowed'];
+        yield 'userinfo user and pass' => ['https://user:pass@cms.example.com', 'userinfo is not allowed'];
+        yield 'userinfo user only' => ['https://user@cms.example.com', 'userinfo is not allowed'];
+        yield 'userinfo pass only' => ['https://:pass@cms.example.com', 'userinfo is not allowed'];
+    }
+
+    #[DataProvider('invalidBaseUrlProvider')]
+    public function testRejectsInvalidBaseUrl(string $rawUrl, string $expectedMessagePart): void
+    {
+        try {
+            AppConfig::normalizeBaseUrl($rawUrl);
+            self::fail(sprintf('Expected InvalidArgumentException for "%s".', $rawUrl));
+        } catch (InvalidArgumentException $e) {
+            self::assertStringContainsString($expectedMessagePart, $e->getMessage());
+        }
+
+        try {
+            new AppConfig('/srv/phrame', 'memory://', '/srv/phrame/config/sync', baseUrl: $rawUrl);
+            self::fail(sprintf('Expected constructor InvalidArgumentException for "%s".', $rawUrl));
+        } catch (InvalidArgumentException $e) {
+            self::assertStringContainsString($expectedMessagePart, $e->getMessage());
+        }
+
+        if (trim($rawUrl) !== '') {
+            $this->expectException(InvalidArgumentException::class);
+            $this->expectExceptionMessage($expectedMessagePart);
+            AppConfig::fromEnvironment('/srv/phrame', ['PHRAME_BASE_URL' => $rawUrl]);
+        }
+    }
+
+    /**
+     * @return iterable<string, array{string, int}>
+     */
+    public static function validHttpPortProvider(): iterable
+    {
+        yield 'minimum port 1' => ['1', 1];
+        yield 'maximum port 65535' => ['65535', 65535];
+        yield 'trimmed port' => [' 8090 ', 8090];
+    }
+
+    #[DataProvider('validHttpPortProvider')]
+    public function testAcceptsValidHttpPortBoundaries(string $rawPort, int $expectedPort): void
+    {
+        $config = AppConfig::fromEnvironment('/srv/phrame', ['PHRAME_HTTP_PORT' => $rawPort]);
+
+        self::assertSame($expectedPort, $config->httpPort);
+        self::assertSame(sprintf('http://127.0.0.1:%d', $expectedPort), $config->resolvedBaseUrl());
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function invalidHttpPortEnvProvider(): iterable
+    {
+        yield 'zero' => ['0'];
+        yield 'above 65535' => ['70000'];
+        yield 'boundary 65536' => ['65536'];
+        yield 'non-numeric' => ['abc'];
+        yield 'negative' => ['-1'];
+        yield 'float' => ['80.5'];
+    }
+
+    #[DataProvider('invalidHttpPortEnvProvider')]
+    public function testRejectsInvalidHttpPortFromEnvironment(string $rawPort): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        AppConfig::fromEnvironment('/srv/phrame', ['PHRAME_HTTP_PORT' => $rawPort]);
+    }
+
+    /**
+     * @return iterable<string, array{int}>
+     */
+    public static function invalidHttpPortConstructorProvider(): iterable
+    {
+        yield 'zero' => [0];
+        yield 'negative' => [-1];
+        yield 'above 65535' => [65536];
+    }
+
+    #[DataProvider('invalidHttpPortConstructorProvider')]
+    public function testConstructorRejectsOutOfRangeHttpPort(int $port): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        new AppConfig('/srv/phrame', 'memory://', '/srv/phrame/config/sync', httpPort: $port);
     }
 }

@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace App\Command;
 
+use App\AppConfig;
 use DateTimeInterface;
+use InvalidArgumentException;
 use PhrameCms\Cli\Contract\CommandInterface;
 use PhrameCms\Cli\ExitCode;
 use PhrameCms\Cli\Input\ArgumentDefinition;
@@ -101,24 +103,21 @@ final readonly class UserLoginCommand implements CommandInterface
             if (!is_string($rawUri)) {
                 return self::fail($output, ExitCode::ValidationError, 'validation_error', 'Option --uri must be a URL string.');
             }
-            $baseUrl = self::validateBaseUrl($rawUri);
-            if ($baseUrl === null) {
+            try {
+                $baseUrl = AppConfig::normalizeBaseUrl($rawUri);
+            } catch (InvalidArgumentException $e) {
                 return self::fail(
                     $output,
                     ExitCode::ValidationError,
                     'validation_error',
-                    sprintf('Invalid --uri value "%s"; expected an http:// or https:// URL with a host.', trim($rawUri)),
+                    sprintf('Invalid --uri value "%s": %s', trim($rawUri), $e->getMessage()),
                 );
             }
         } else {
-            $baseUrl = self::validateBaseUrl($this->defaultBaseUrl);
-            if ($baseUrl === null) {
-                return self::fail(
-                    $output,
-                    ExitCode::ValidationError,
-                    'validation_error',
-                    sprintf('Invalid base URL "%s"; expected an http:// or https:// URL with a host.', $this->defaultBaseUrl),
-                );
+            try {
+                $baseUrl = AppConfig::normalizeBaseUrl($this->defaultBaseUrl);
+            } catch (InvalidArgumentException $e) {
+                return self::fail($output, ExitCode::ValidationError, 'validation_error', $e->getMessage());
             }
         }
 
@@ -245,24 +244,6 @@ final readonly class UserLoginCommand implements CommandInterface
 
             $offset += self::EMAIL_SCAN_BATCH_SIZE;
         }
-    }
-
-    private static function validateBaseUrl(string $rawUrl): ?string
-    {
-        $trimmed = trim($rawUrl);
-        if ($trimmed === '') {
-            return null;
-        }
-
-        $parts = parse_url($trimmed);
-        $scheme = is_array($parts) && isset($parts['scheme']) ? strtolower($parts['scheme']) : '';
-        $host = is_array($parts) && isset($parts['host']) ? $parts['host'] : '';
-
-        if (!in_array($scheme, ['http', 'https'], true) || $host === '') {
-            return null;
-        }
-
-        return rtrim($trimmed, '/');
     }
 
     private static function fail(
