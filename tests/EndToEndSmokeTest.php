@@ -23,6 +23,23 @@ use Symfony\Component\Process\Process;
 
 final class EndToEndSmokeTest extends TestCase
 {
+    /**
+     * @var list<string>
+     */
+    private const array EXPECTED_BUILT_IN_MODULES = [
+        'phrame.database',
+        'phrame.config',
+        'phrame.routing',
+        'phrame.user',
+        'phrame.entity',
+        'phrame.proposal',
+        'phrame.api',
+        'phrame.mcp',
+        'phrame.cli',
+        'phrame.admin',
+        'phrame.app',
+    ];
+
     private string $tempDir;
 
     protected function setUp(): void
@@ -116,12 +133,7 @@ final class EndToEndSmokeTest extends TestCase
         self::assertSame('', $process->getErrorOutput());
         $modules = json_decode($process->getOutput(), true, 512, JSON_THROW_ON_ERROR);
         self::assertIsArray($modules);
-        self::assertCount(11, $modules);
-        $names = array_column($modules, 'name');
-        self::assertContains('phrame.proposal', $names);
-        self::assertContains('phrame.admin', $names);
-        self::assertContains('phrame.app', $names);
-        self::assertContains('phrame.cli', $names);
+        self::assertContainsAllBuiltInModules($modules);
     }
 
     public function testBinPhrameSchemaInstallJsonWorksOnMemory(): void
@@ -220,11 +232,7 @@ final class EndToEndSmokeTest extends TestCase
         self::assertSame('', $modulesProcess->getErrorOutput());
         $modules = json_decode($modulesProcess->getOutput(), true, 512, JSON_THROW_ON_ERROR);
         self::assertIsArray($modules);
-        self::assertCount(11, $modules);
-        $moduleNames = array_column($modules, 'name');
-        self::assertContains('phrame.proposal', $moduleNames);
-        self::assertContains('phrame.admin', $moduleNames);
-        self::assertContains('phrame.app', $moduleNames);
+        self::assertContainsAllBuiltInModules($modules);
 
         // 3. Verify `GET /api/v1/openapi.json` and `/admin` login + dashboard via HttpKernel on the same SQLite database
         $kernel = AppBootstrap::boot(new AppConfig(
@@ -342,6 +350,19 @@ final class EndToEndSmokeTest extends TestCase
             self::assertIsArray($decoded);
             self::assertSame($index + 1, $decoded['id']);
             self::assertArrayHasKey('result', $decoded);
+        }
+    }
+
+    /**
+     * @param array<array-key, mixed> $modules
+     */
+    private static function assertContainsAllBuiltInModules(array $modules): void
+    {
+        self::assertGreaterThanOrEqual(count(self::EXPECTED_BUILT_IN_MODULES), count($modules));
+        $names = array_column($modules, 'name');
+
+        foreach (self::EXPECTED_BUILT_IN_MODULES as $expectedModule) {
+            self::assertContains($expectedModule, $names);
         }
     }
 

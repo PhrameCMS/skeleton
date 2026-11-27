@@ -55,12 +55,34 @@ final class ModuleDiscoveryTest extends TestCase
         rmdir($this->tempDir);
     }
 
-    public function testDefaultConfigModulesFileReturnsEmptyList(): void
+    public function testEmptyConfigModulesFileReturnsEmptyList(): void
+    {
+        $this->writeConfigModules("<?php\n\ndeclare(strict_types=1);\n\nreturn [];\n");
+
+        self::assertSame([], ModuleDiscovery::loadConfigFile($this->tempDir . '/config/modules.php'));
+    }
+
+    public function testProjectRootConfigModulesFileReturnsValidModuleList(): void
     {
         $configPath = dirname(__DIR__) . '/config/modules.php';
 
         self::assertFileExists($configPath);
-        self::assertSame([], ModuleDiscovery::loadConfigFile($configPath));
+
+        $raw = (static fn(string $file): mixed => require $file)($configPath);
+        self::assertIsArray($raw);
+        self::assertTrue(array_is_list($raw));
+
+        foreach ($raw as $entry) {
+            self::assertTrue(
+                $entry instanceof ModuleInterface
+                || (is_string($entry) && trim($entry) !== '' && is_subclass_of(ltrim(trim($entry), '\\'), ModuleInterface::class)),
+                'Each entry in config/modules.php must be a ModuleInterface instance or class-string.',
+            );
+        }
+
+        $modules = ModuleDiscovery::loadConfigFile($configPath);
+        self::assertTrue(array_is_list($modules));
+        self::assertContainsOnlyInstancesOf(ModuleInterface::class, $modules);
     }
 
     public function testMissingFilesAreToleratedCleanly(): void

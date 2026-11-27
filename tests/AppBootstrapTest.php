@@ -194,7 +194,7 @@ final class AppBootstrapTest extends TestCase
         self::assertIsArray($installPayload['agent_token']);
         self::assertIsString($installPayload['agent_token']['plaintext_token']);
 
-        // 4. Propose-only agent can call MCP proposal.create and read phrame://proposals/pending, but cannot self-approve
+        // 4. Propose-only agent can call MCP proposal_create and read phrame://proposals/pending, but cannot self-approve
         $authenticator = $container->get(TokenAuthenticatorInterface::class);
         $mcpServer = $container->get(McpServerInterface::class);
         self::assertInstanceOf(TokenAuthenticatorInterface::class, $authenticator);
@@ -211,14 +211,15 @@ final class AppBootstrapTest extends TestCase
         self::assertIsArray($toolsResponse->result);
         self::assertIsArray($toolsResponse->result['tools']);
         $toolNames = array_column($toolsResponse->result['tools'], 'name');
-        self::assertContains('proposal.create', $toolNames);
+        self::assertContains('proposal_create', $toolNames);
+        self::assertNotContains('proposal.create', $toolNames);
 
         $createResponse = $mcpServer->handle(
             new JsonRpcRequest(
                 JsonRpcRequest::VERSION,
                 'tools/call',
                 [
-                    'name' => 'proposal.create',
+                    'name' => 'proposal_create',
                     'arguments' => [
                         'operation' => 'config.set',
                         'input' => [
@@ -286,7 +287,7 @@ final class AppBootstrapTest extends TestCase
                 JsonRpcRequest::VERSION,
                 'tools/call',
                 [
-                    'name' => 'proposal.approve',
+                    'name' => 'proposal_approve',
                     'arguments' => ['id' => $proposalId],
                 ],
                 5,
@@ -639,6 +640,11 @@ final class AppBootstrapTest extends TestCase
         $httpPayload = json_decode((string) $httpResponse->getBody(), true, 512, JSON_THROW_ON_ERROR);
         self::assertSame(['module' => FullStackCustomModule::NAME, 'greeting' => 'from-config'], $httpPayload);
 
+        // OperationRegistry keeps canonical dotted name; MCP exposes underscore tool name
+        $operationRegistry = $container->get(OperationRegistry::class);
+        self::assertInstanceOf(OperationRegistry::class, $operationRegistry);
+        self::assertTrue($operationRegistry->has(FullStackCustomModule::OPERATION_NAME));
+
         // MCP tool registered automatically and callable by scoped agent
         $authenticator = $container->get(TokenAuthenticatorInterface::class);
         $mcpServer = $container->get(McpServerInterface::class);
@@ -651,13 +657,15 @@ final class AppBootstrapTest extends TestCase
         self::assertFalse($toolsResponse->isError());
         self::assertIsArray($toolsResponse->result);
         self::assertIsArray($toolsResponse->result['tools']);
-        self::assertContains(FullStackCustomModule::OPERATION_NAME, array_column($toolsResponse->result['tools'], 'name'));
+        $toolNames = array_column($toolsResponse->result['tools'], 'name');
+        self::assertContains('widgets_ping', $toolNames);
+        self::assertNotContains(FullStackCustomModule::OPERATION_NAME, $toolNames);
 
         $callResponse = $mcpServer->handle(
             new JsonRpcRequest(
                 JsonRpcRequest::VERSION,
                 'tools/call',
-                ['name' => FullStackCustomModule::OPERATION_NAME, 'arguments' => []],
+                ['name' => 'widgets_ping', 'arguments' => []],
                 2,
             ),
             $actor,
