@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Command;
 
+use App\ModuleDiscovery;
 use PhrameCms\Cli\Contract\CommandInterface;
 use PhrameCms\Cli\ExitCode;
 use PhrameCms\Cli\Input\ArgumentDefinition;
@@ -21,6 +22,7 @@ use PhrameCms\User\Model\Role;
 use PhrameCms\User\Model\User;
 use PhrameCms\User\Security\AgentTokenManager;
 use Psr\Clock\ClockInterface;
+use RuntimeException;
 use SensitiveParameter;
 
 final readonly class SiteInstallCommand implements CommandInterface
@@ -39,6 +41,7 @@ final readonly class SiteInstallCommand implements CommandInterface
         private UserRepositoryInterface $users,
         private AgentTokenManager $agentTokenManager,
         private ClockInterface $clock,
+        private ?string $projectRoot = null,
     ) {}
 
     public function name(): string
@@ -48,7 +51,7 @@ final readonly class SiteInstallCommand implements CommandInterface
 
     public function description(): string
     {
-        return 'Idempotently install database schemas, default admin role/user, and optional AI agent token';
+        return 'Idempotently install database schemas, modules config, default admin role/user, and optional AI agent token';
     }
 
     /**
@@ -118,6 +121,8 @@ final readonly class SiteInstallCommand implements CommandInterface
 
         $schemaReport = $this->installSchemas();
         $schemasInstalled = $schemaReport->tables;
+        $modulesConfigStatus = $this->ensureModulesConfigFile();
+        $modulesConfigCreated = $modulesConfigStatus === 'created';
         $adminRole = $this->ensureAdminRole();
         [$adminUser, $adminCreated, $generatedPassword] = $this->ensureAdminUser(
             username: $adminUsername,
@@ -150,6 +155,7 @@ final readonly class SiteInstallCommand implements CommandInterface
                 'schemas_installed' => $schemasInstalled,
                 'schema_installers' => $schemaReport->installers,
                 'tables_by_installer' => $schemaReport->tablesByInstaller,
+                'modules_config_created' => $modulesConfigCreated,
                 'admin_created' => $adminCreated,
                 'admin_user' => $adminUser->toArray(),
             ];
@@ -169,9 +175,16 @@ final readonly class SiteInstallCommand implements CommandInterface
 
         $output->writeln('PhrameCMS installation complete.');
 
+        $modulesConfigLabel = match ($modulesConfigStatus) {
+            'created' => ModuleDiscovery::DEFAULT_CONFIG_RELATIVE_PATH . ' (created)',
+            'existing' => ModuleDiscovery::DEFAULT_CONFIG_RELATIVE_PATH . ' (existing)',
+            default => '-',
+        };
+
         $rows = [
             ['Schema installers', $schemaReport->installers === [] ? '-' : implode(', ', $schemaReport->installers)],
             ['Schemas installed', $schemasInstalled === [] ? '-' : implode(', ', $schemasInstalled)],
+            ['Modules config', $modulesConfigLabel],
             ['Admin role', sprintf('%s (%s)', $adminRole->name, $adminRole->id)],
             [
                 'Admin user',
@@ -197,6 +210,42 @@ final readonly class SiteInstallCommand implements CommandInterface
     private function installSchemas(): SchemaInstallReport
     {
         return $this->schemaInstallRunner->installAll();
+    }
+
+    /**
+     * @return 'created'|'existing'|'skipped'
+     */
+    private function ensureModulesConfigFile(): string
+    {
+        if ($this->projectRoot === null) {
+            return 'skipped';
+        }
+
+        $trimmedRoot = trim($this->projectRoot);
+        if ($trimmedRoot === '') {
+            return 'skipped';
+        }
+
+        $rootPrefix = rtrim($trimmedRoot, "/\\");
+        $targetPath = $rootPrefix . '/' . ModuleDiscovery::DEFAULT_CONFIG_RELATIVE_PATH;
+        if (file_exists($targetPath)) {
+            return 'existing';
+        }
+
+        $examplePath = $rootPrefix . '/' . ModuleDiscovery::DEFAULT_CONFIG_EXAMPLE_RELATIVE_PATH;
+        if (!is_file($examplePath)) {
+            return 'skipped';
+        }
+
+        if (!copy($examplePath, $targetPath)) {
+            throw new RuntimeException(sprintf(
+                'Failed to copy "%s" to "%s".',
+                $examplePath,
+                $targetPath,
+            ));
+        }
+
+        return 'created';
     }
 
     private function ensureAdminRole(): Role

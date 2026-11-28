@@ -7,6 +7,7 @@ namespace App\Tests;
 use App\AppBootstrap;
 use App\AppConfig;
 use App\Mcp\StdioRunner;
+use App\Tests\Fixtures\FullStackCustomModule;
 use Nyholm\Psr7\ServerRequest;
 use PhrameCms\Admin\Http\AdminResponder;
 use PhrameCms\Cli\ExitCode;
@@ -61,10 +62,10 @@ final class EndToEndSmokeTest extends TestCase
 
         foreach ($iterator as $item) {
             if ($item instanceof SplFileInfo) {
-                if ($item->isDir()) {
-                    rmdir($item->getPathname());
-                } else {
+                if ($item->isLink() || !$item->isDir()) {
                     unlink($item->getPathname());
+                } else {
+                    rmdir($item->getPathname());
                 }
             }
         }
@@ -182,6 +183,83 @@ final class EndToEndSmokeTest extends TestCase
         self::assertStringStartsWith('3.1', $doc['openapi']);
     }
 
+    public function testBinPhrameSiteInstallScaffoldsModulesConfigIdempotentlyOnMemory(): void
+    {
+        $root = dirname(__DIR__);
+        $sandbox = $this->createIsolatedProjectSandbox($root);
+        $env = [
+            'PHRAME_DSN' => 'memory://',
+            'PHRAME_CONFIG_SYNC_DIR' => $sandbox . '/config/sync',
+            'PHRAME_DEBUG' => '0',
+        ];
+
+        self::assertFileDoesNotExist($sandbox . '/config/modules.php');
+
+        // 1. Fresh sandbox with no config/modules.php runs modules:list cleanly
+        $preModulesProcess = new Process(
+            command: [PHP_BINARY, $sandbox . '/bin/phrame', 'modules:list', '--json'],
+            cwd: $sandbox,
+            env: $env,
+        );
+        $preModulesProcess->run();
+        self::assertSame(0, $preModulesProcess->getExitCode(), $preModulesProcess->getErrorOutput());
+        $preModules = json_decode($preModulesProcess->getOutput(), true, 512, JSON_THROW_ON_ERROR);
+        self::assertIsArray($preModules);
+        self::assertContainsAllBuiltInModules($preModules);
+
+        // 2. First site:install copies config/modules.php.example -> config/modules.php
+        $firstInstall = new Process(
+            command: [PHP_BINARY, $sandbox . '/bin/phrame', 'site:install', '--json'],
+            cwd: $sandbox,
+            env: $env,
+        );
+        $firstInstall->run();
+        self::assertSame(0, $firstInstall->getExitCode(), $firstInstall->getErrorOutput());
+        self::assertSame('', $firstInstall->getErrorOutput());
+        $firstPayload = json_decode($firstInstall->getOutput(), true, 512, JSON_THROW_ON_ERROR);
+        self::assertIsArray($firstPayload);
+        self::assertTrue($firstPayload['ok']);
+        self::assertTrue($firstPayload['modules_config_created']);
+        self::assertFileExists($sandbox . '/config/modules.php');
+        self::assertSame(
+            file_get_contents($sandbox . '/config/modules.php.example'),
+            file_get_contents($sandbox . '/config/modules.php'),
+        );
+
+        // 3. Customizing config/modules.php is preserved across subsequent site:install runs and loaded by modules:list
+        $customModulesConfig = sprintf(
+            "<?php\n\ndeclare(strict_types=1);\n\nreturn [\n    \\%s::class,\n];\n",
+            FullStackCustomModule::class,
+        );
+        file_put_contents($sandbox . '/config/modules.php', $customModulesConfig);
+
+        $secondInstall = new Process(
+            command: [PHP_BINARY, $sandbox . '/bin/phrame', 'site:install', '--json'],
+            cwd: $sandbox,
+            env: $env,
+        );
+        $secondInstall->run();
+        self::assertSame(0, $secondInstall->getExitCode(), $secondInstall->getErrorOutput());
+        self::assertSame('', $secondInstall->getErrorOutput());
+        $secondPayload = json_decode($secondInstall->getOutput(), true, 512, JSON_THROW_ON_ERROR);
+        self::assertIsArray($secondPayload);
+        self::assertTrue($secondPayload['ok']);
+        self::assertFalse($secondPayload['modules_config_created']);
+        self::assertSame($customModulesConfig, file_get_contents($sandbox . '/config/modules.php'));
+
+        $postModulesProcess = new Process(
+            command: [PHP_BINARY, $sandbox . '/bin/phrame', 'modules:list', '--json'],
+            cwd: $sandbox,
+            env: $env,
+        );
+        $postModulesProcess->run();
+        self::assertSame(0, $postModulesProcess->getExitCode(), $postModulesProcess->getErrorOutput());
+        $postModules = json_decode($postModulesProcess->getOutput(), true, 512, JSON_THROW_ON_ERROR);
+        self::assertIsArray($postModules);
+        self::assertContainsAllBuiltInModules($postModules);
+        self::assertContains(FullStackCustomModule::NAME, array_column($postModules, 'name'));
+    }
+
     public function testEndToEndSqliteCliHttpAndStdioMcpSmokeFlow(): void
     {
         if (!extension_loaded('pdo_sqlite')) {
@@ -189,18 +267,32 @@ final class EndToEndSmokeTest extends TestCase
         }
 
         $root = dirname(__DIR__);
-        $dsn = 'sqlite:' . $this->tempDir . '/var/phrame.sqlite';
-        $syncDir = $this->tempDir . '/config/sync';
+        $sandbox = $this->createIsolatedProjectSandbox($root);
+        $dsn = 'sqlite:' . $sandbox . '/var/phrame.sqlite';
+        $syncDir = $sandbox . '/config/sync';
         $baseEnv = [
             'PHRAME_DSN' => $dsn,
             'PHRAME_CONFIG_SYNC_DIR' => $syncDir,
             'PHRAME_DEBUG' => '0',
         ];
 
+        // 0. Fresh sandbox has no config/modules.php yet and `modules:list` works cleanly
+        self::assertFileDoesNotExist($sandbox . '/config/modules.php');
+        $preInstallModules = new Process(
+            command: [PHP_BINARY, $sandbox . '/bin/phrame', 'modules:list', '--json'],
+            cwd: $sandbox,
+            env: [...$baseEnv, 'PHRAME_DSN' => 'memory://'],
+        );
+        $preInstallModules->run();
+        self::assertSame(0, $preInstallModules->getExitCode(), $preInstallModules->getErrorOutput());
+        $preModules = json_decode($preInstallModules->getOutput(), true, 512, JSON_THROW_ON_ERROR);
+        self::assertIsArray($preModules);
+        self::assertContainsAllBuiltInModules($preModules);
+
         // 1. Run `bin/phrame site:install --issue-agent-token --json`
         $installProcess = new Process(
-            command: [PHP_BINARY, $root . '/bin/phrame', 'site:install', '--issue-agent-token', '--json'],
-            cwd: $root,
+            command: [PHP_BINARY, $sandbox . '/bin/phrame', 'site:install', '--issue-agent-token', '--json'],
+            cwd: $sandbox,
             env: $baseEnv,
         );
         $installProcess->run();
@@ -210,7 +302,13 @@ final class EndToEndSmokeTest extends TestCase
         $installPayload = json_decode($installProcess->getOutput(), true, 512, JSON_THROW_ON_ERROR);
         self::assertIsArray($installPayload);
         self::assertTrue($installPayload['ok']);
+        self::assertTrue($installPayload['modules_config_created']);
         self::assertTrue($installPayload['admin_created']);
+        self::assertFileExists($sandbox . '/config/modules.php');
+        self::assertSame(
+            file_get_contents($sandbox . '/config/modules.php.example'),
+            file_get_contents($sandbox . '/config/modules.php'),
+        );
         self::assertIsArray($installPayload['admin_user']);
         self::assertIsString($installPayload['admin_user']['username']);
         $adminUsername = $installPayload['admin_user']['username'];
@@ -220,10 +318,31 @@ final class EndToEndSmokeTest extends TestCase
         self::assertIsString($installPayload['agent_token']['plaintext_token']);
         $mintedToken = $installPayload['agent_token']['plaintext_token'];
 
-        // 2. Run `bin/phrame modules:list --json`
+        // 1b. Customize config/modules.php and confirm a second `site:install` never overwrites it
+        $customModulesConfig = sprintf(
+            "<?php\n\ndeclare(strict_types=1);\n\nreturn [\n    \\%s::class,\n];\n",
+            FullStackCustomModule::class,
+        );
+        file_put_contents($sandbox . '/config/modules.php', $customModulesConfig);
+
+        $reinstallProcess = new Process(
+            command: [PHP_BINARY, $sandbox . '/bin/phrame', 'site:install', '--json'],
+            cwd: $sandbox,
+            env: $baseEnv,
+        );
+        $reinstallProcess->run();
+        self::assertSame(0, $reinstallProcess->getExitCode(), $reinstallProcess->getErrorOutput());
+        $reinstallPayload = json_decode($reinstallProcess->getOutput(), true, 512, JSON_THROW_ON_ERROR);
+        self::assertIsArray($reinstallPayload);
+        self::assertTrue($reinstallPayload['ok']);
+        self::assertFalse($reinstallPayload['modules_config_created']);
+        self::assertFalse($reinstallPayload['admin_created']);
+        self::assertSame($customModulesConfig, file_get_contents($sandbox . '/config/modules.php'));
+
+        // 2. Run `bin/phrame modules:list --json` and verify built-in + custom modules load cleanly
         $modulesProcess = new Process(
-            command: [PHP_BINARY, $root . '/bin/phrame', 'modules:list', '--json'],
-            cwd: $root,
+            command: [PHP_BINARY, $sandbox . '/bin/phrame', 'modules:list', '--json'],
+            cwd: $sandbox,
             env: $baseEnv,
         );
         $modulesProcess->run();
@@ -233,10 +352,11 @@ final class EndToEndSmokeTest extends TestCase
         $modules = json_decode($modulesProcess->getOutput(), true, 512, JSON_THROW_ON_ERROR);
         self::assertIsArray($modules);
         self::assertContainsAllBuiltInModules($modules);
+        self::assertContains(FullStackCustomModule::NAME, array_column($modules, 'name'));
 
         // 3. Verify `GET /api/v1/openapi.json` and `/admin` login + dashboard via HttpKernel on the same SQLite database
         $kernel = AppBootstrap::boot(new AppConfig(
-            projectRoot: $this->tempDir,
+            projectRoot: $sandbox,
             dsn: $dsn,
             configSyncDir: $syncDir,
             debug: false,
@@ -333,8 +453,8 @@ final class EndToEndSmokeTest extends TestCase
 
         // 5. Verify live `bin/phrame-mcp` binary over real stdio pipes with the minted token
         $mcpProcess = new Process(
-            command: [PHP_BINARY, $root . '/bin/phrame-mcp'],
-            cwd: $root,
+            command: [PHP_BINARY, $sandbox . '/bin/phrame-mcp'],
+            cwd: $sandbox,
             env: [...$baseEnv, StdioRunner::ENV_TOKEN_KEY => $mintedToken],
             input: $mcpRequests,
         );
@@ -351,6 +471,26 @@ final class EndToEndSmokeTest extends TestCase
             self::assertSame($index + 1, $decoded['id']);
             self::assertArrayHasKey('result', $decoded);
         }
+    }
+
+    private function createIsolatedProjectSandbox(string $root): string
+    {
+        $sandbox = $this->tempDir . '/project';
+        mkdir($sandbox . '/bin', 0o775, true);
+        mkdir($sandbox . '/config', 0o775, true);
+
+        foreach (['bin/phrame', 'bin/phrame-mcp'] as $binary) {
+            self::assertTrue(copy($root . '/' . $binary, $sandbox . '/' . $binary));
+            self::assertTrue(chmod($sandbox . '/' . $binary, 0o755));
+        }
+
+        self::assertTrue(copy(
+            $root . '/config/modules.php.example',
+            $sandbox . '/config/modules.php.example',
+        ));
+        self::assertTrue(symlink($root . '/vendor', $sandbox . '/vendor'));
+
+        return $sandbox;
     }
 
     /**

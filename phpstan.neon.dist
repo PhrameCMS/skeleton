@@ -8,8 +8,9 @@ parameters:
     reportUnmatchedIgnoredErrors: true
     paths:
         - src
+        - modules
         - tests
-        - config/modules.php
+        - config
         - public/index.php
         - bin/phrame
         - bin/phrame-mcp

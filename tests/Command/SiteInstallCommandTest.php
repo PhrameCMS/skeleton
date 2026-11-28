@@ -110,6 +110,7 @@ final class SiteInstallCommandTest extends TestCase
         );
         self::assertIsArray($payload['tables_by_installer']);
         self::assertSame(['phrame_proposals'], $payload['tables_by_installer']['phrame.proposal'] ?? null);
+        self::assertFalse($payload['modules_config_created']);
         self::assertTrue($payload['admin_created']);
         self::assertIsArray($payload['admin_user']);
         self::assertSame('admin', $payload['admin_user']['username']);
@@ -336,6 +337,7 @@ final class SiteInstallCommandTest extends TestCase
         self::assertSame(ExitCode::Ok, $exitCode);
         self::assertSame('', $stderr);
         self::assertStringContainsString('PhrameCMS installation complete.', $stdout);
+        self::assertStringContainsString('Modules config', $stdout);
         self::assertStringContainsString('Generated password (shown once)', $stdout);
         self::assertStringContainsString('Agent token (shown once)', $stdout);
         self::assertStringContainsString(AgentTokenManager::TOKEN_PREFIX, $stdout);
@@ -460,6 +462,7 @@ final class SiteInstallCommandTest extends TestCase
 
         self::assertSame(ExitCode::Ok, $exitCode);
         self::assertIsArray($capturedJson);
+        self::assertFalse($capturedJson['modules_config_created']);
         self::assertSame([
             'phrame_users',
             'phrame_roles',
@@ -514,6 +517,150 @@ final class SiteInstallCommandTest extends TestCase
         self::assertStringContainsString('Schema installers', $tableStdout);
         self::assertStringContainsString(FullStackCustomModule::NAME, $tableStdout);
         self::assertStringContainsString(FullStackCustomModule::TABLE_NAME, $tableStdout);
+    }
+
+    public function testScaffoldsModulesConfigFromExampleOnceAndNeverOverwritesExisting(): void
+    {
+        $exampleSource = file_get_contents(dirname(__DIR__, 2) . '/config/modules.php.example');
+        self::assertIsString($exampleSource);
+
+        mkdir($this->tempDir . '/config', 0o775, true);
+        file_put_contents($this->tempDir . '/config/modules.php.example', $exampleSource);
+        $targetPath = $this->tempDir . '/config/modules.php';
+        self::assertFileDoesNotExist($targetPath);
+
+        $kernel = AppBootstrap::boot(new AppConfig(
+            projectRoot: $this->tempDir,
+            dsn: 'memory://',
+            configSyncDir: $this->tempDir . '/config/sync',
+        ));
+        $cli = $kernel->container()->get(CliApplication::class);
+        self::assertInstanceOf(CliApplication::class, $cli);
+
+        // First run scaffolds config/modules.php from config/modules.php.example
+        [$firstExit, $firstStdout, $firstStderr] = $this->runCli($cli, ['bin/phrame', 'site:install', '--json']);
+        self::assertSame(ExitCode::Ok, $firstExit);
+        self::assertSame('', $firstStderr);
+        $firstPayload = $this->decodeJson($firstStdout);
+        self::assertTrue($firstPayload['ok']);
+        self::assertTrue($firstPayload['modules_config_created']);
+        self::assertFileExists($targetPath);
+        self::assertSame($exampleSource, file_get_contents($targetPath));
+
+        // Customize config/modules.php as a site developer would
+        $customized = sprintf(
+            "<?php\n\ndeclare(strict_types=1);\n\nreturn [\n    \\%s::class,\n];\n",
+            FullStackCustomModule::class,
+        );
+        file_put_contents($targetPath, $customized);
+
+        // Second run MUST be idempotent and never overwrite the customized file
+        [$secondExit, $secondStdout, $secondStderr] = $this->runCli($cli, ['bin/phrame', 'site:install', '--json']);
+        self::assertSame(ExitCode::Ok, $secondExit);
+        self::assertSame('', $secondStderr);
+        $secondPayload = $this->decodeJson($secondStdout);
+        self::assertTrue($secondPayload['ok']);
+        self::assertFalse($secondPayload['modules_config_created']);
+        self::assertSame($customized, file_get_contents($targetPath));
+
+        // Human-readable output reports existing modules config
+        [$tableExit, $tableStdout, $tableStderr] = $this->runCli($cli, ['bin/phrame', 'site:install']);
+        self::assertSame(ExitCode::Ok, $tableExit);
+        self::assertSame('', $tableStderr);
+        self::assertStringContainsString('Modules config', $tableStdout);
+        self::assertStringContainsString('config/modules.php (existing)', $tableStdout);
+    }
+
+    public function testHumanReadableOutputReportsCreatedModulesConfigAndSkippedWhenExampleMissing(): void
+    {
+        $exampleSource = "<?php\n\ndeclare(strict_types=1);\n\nreturn [];\n";
+        mkdir($this->tempDir . '/config', 0o775, true);
+        file_put_contents($this->tempDir . '/config/modules.php.example', $exampleSource);
+
+        $kernel = AppBootstrap::boot(new AppConfig(
+            projectRoot: $this->tempDir . '/',
+            dsn: 'memory://',
+            configSyncDir: $this->tempDir . '/config/sync',
+        ));
+        $cli = $kernel->container()->get(CliApplication::class);
+        self::assertInstanceOf(CliApplication::class, $cli);
+
+        [$firstExit, $firstStdout, $firstStderr] = $this->runCli($cli, ['bin/phrame', 'site:install']);
+        self::assertSame(ExitCode::Ok, $firstExit);
+        self::assertSame('', $firstStderr);
+        self::assertStringContainsString('config/modules.php (created)', $firstStdout);
+        self::assertFileExists($this->tempDir . '/config/modules.php');
+        self::assertSame($exampleSource, file_get_contents($this->tempDir . '/config/modules.php'));
+
+        // Removing both config/modules.php and config/modules.php.example skips scaffolding cleanly
+        unlink($this->tempDir . '/config/modules.php');
+        unlink($this->tempDir . '/config/modules.php.example');
+
+        [$skippedExit, $skippedStdout, $skippedStderr] = $this->runCli($cli, ['bin/phrame', 'site:install']);
+        self::assertSame(ExitCode::Ok, $skippedExit);
+        self::assertSame('', $skippedStderr);
+        self::assertStringNotContainsString('config/modules.php (created)', $skippedStdout);
+        self::assertStringNotContainsString('config/modules.php (existing)', $skippedStdout);
+        self::assertFileDoesNotExist($this->tempDir . '/config/modules.php');
+    }
+
+    public function testSkipsModulesConfigScaffoldingWhenProjectRootIsWhitespace(): void
+    {
+        $kernel = AppBootstrap::boot(new AppConfig(
+            projectRoot: $this->tempDir,
+            dsn: 'memory://',
+            configSyncDir: $this->tempDir . '/config/sync',
+        ));
+        $container = $kernel->container();
+        $runner = $container->get(SchemaInstallRunner::class);
+        $roles = $container->get(RoleRepositoryInterface::class);
+        $users = $container->get(UserRepositoryInterface::class);
+        $agentTokenManager = $container->get(AgentTokenManager::class);
+
+        self::assertInstanceOf(SchemaInstallRunner::class, $runner);
+        self::assertInstanceOf(RoleRepositoryInterface::class, $roles);
+        self::assertInstanceOf(UserRepositoryInterface::class, $users);
+        self::assertInstanceOf(AgentTokenManager::class, $agentTokenManager);
+
+        $command = new SiteInstallCommand(
+            schemaInstallRunner: $runner,
+            roles: $roles,
+            users: $users,
+            agentTokenManager: $agentTokenManager,
+            clock: new SystemClock(),
+            projectRoot: '   ',
+        );
+
+        $capturedJson = null;
+        $output = new class ($capturedJson) implements CliOutputInterface {
+            /**
+             * @param array<array-key, mixed>|null $captured
+             */
+            public function __construct(public ?array &$captured) {}
+
+            public function writeln(string $line): void {}
+
+            public function error(string $line): void {}
+
+            /** @param array<array-key, mixed> $payload */
+            public function json(array $payload): void
+            {
+                $this->captured = $payload;
+            }
+
+            /** @param list<string> $headers @param list<list<string>> $rows */
+            public function table(array $headers, array $rows): void {}
+
+            public function isJsonMode(): bool
+            {
+                return true;
+            }
+        };
+
+        $exitCode = $command->execute(new CliInput('site:install', jsonMode: true), $output);
+        self::assertSame(ExitCode::Ok, $exitCode);
+        self::assertIsArray($capturedJson);
+        self::assertFalse($capturedJson['modules_config_created']);
     }
 
     public function testSiteInstallCommandHasZeroSymfonyConsoleImports(): void

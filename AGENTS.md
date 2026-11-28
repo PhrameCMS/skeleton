@@ -7,7 +7,8 @@ This project is built on **PhrameCMS** (`phramecms/cms`: `core` + 10 official mo
 - `bin/phrame-mcp` — Deny-by-default authenticated Stdio MCP server (`TokenAuthenticatorInterface` -> `StdioTransport`)
 - `src/AppBootstrap.php` — Environment-driven `Kernel` factory (do not hard-code secrets, superglobals, or custom modules here)
 - `src/AppModule.php` — Built-in project module (`phrame.app`) registering `site:install` and `schema:install`
-- `config/modules.php` — Declarative project-local custom module registry (auto-loaded across HTTP, CLI, and MCP)
+- `modules/` — Dedicated root directory for site-specific custom PHP modules (PSR-4 namespace `Modules\<Feature>\`; official `phramecms/*` and community contrib modules remain in `vendor/`)
+- `config/modules.php.example` — Skeleton-tracked starter template copied idempotently to `config/modules.php` by `./bin/phrame site:install` when missing (never overwritten; commit your site's `config/modules.php` in your own project repo so upstream skeleton updates stay conflict-free)
 - `config/sync/` — Git-tracked canonical JSON configuration sync directory
 - `bin/dev` & `docker-dev/` — Optional local-dev Docker Compose helper (`nginx` + `php-fpm` + SQLite default, with Postgres/MariaDB overlays; safe to remove)
 
@@ -38,14 +39,14 @@ Always choose the simplest mechanism that fits the requirement:
 ## 2. Creating & Registering a Custom Module
 
 ### Module Lifecycle & Container DX
-Place project-local modules under `src/Module/<Feature>/` (PSR-4 namespace `App\Module\<Feature>\`). Implement `PhrameCms\Core\Contract\ModuleInterface`:
+Place site-specific custom modules under `modules/<Feature>/` (PSR-4 namespace `Modules\<Feature>\`; keep official `phramecms/*` and third-party/contrib modules in `vendor/` managed by Composer, with `phramecms/cms` as a pure metapackage). Implement `PhrameCms\Core\Contract\ModuleInterface`:
 
 ```php
 <?php
 
 declare(strict_types=1);
 
-namespace App\Module\Catalog;
+namespace Modules\Catalog;
 
 use PhrameCms\Core\Contract\ContainerBuilderInterface;
 use PhrameCms\Core\Contract\ModuleInterface;
@@ -107,15 +108,15 @@ Official module names for `dependencies()`:
 ### Registration Mechanisms (Zero Edits to `public/index.php`, `bin/phrame`, or `bin/phrame-mcp`)
 `App\ModuleDiscovery` automatically loads modules in deterministic precedence (`built-in` > `$extraModules` > `config/modules.php` > Composer `extra.phramecms.modules`):
 
-1. **Project-local modules (`config/modules.php`)**: Return a sequential `list<ModuleInterface|class-string<ModuleInterface>>`:
+1. **Project-local modules (`config/modules.php`)**: Run `./bin/phrame site:install` to copy `config/modules.php.example` to `config/modules.php` if missing (existing files are never overwritten, keeping upstream `skeleton` updates conflict-free; `ModuleDiscovery` also tolerates a missing `config/modules.php` cleanly). Return a sequential `list<ModuleInterface|class-string<ModuleInterface>>`:
    ```php
    <?php
 
    declare(strict_types=1);
 
    return [
-       App\Module\Catalog\CatalogModule::class,          // zero-arg constructor auto-instantiated
-       new App\Module\Custom\CustomModule(flag: true),   // explicit instance when args are needed
+       Modules\Catalog\CatalogModule::class,          // zero-arg constructor auto-instantiated
+       new Modules\Custom\CustomModule(flag: true),   // explicit instance when args are needed
    ];
    ```
 2. **Reusable Composer packages (`extra.phramecms.modules`)**: Declare in the package's `composer.json` (discovered from `vendor/composer/installed.json` unless `PHRAME_DISCOVER_COMPOSER_MODULES=0`):
@@ -203,7 +204,7 @@ Register services via `$builder->autowire(MyService::class, [<TAG_CONSTANT>])` o
 ## 6. Project Standards & Quality Gates
 
 - **PHP `^8.5`** with `declare(strict_types=1);` in every PHP file.
-- **PSR-4 namespaces**: `App\` -> `src/`, `App\Tests\` -> `tests/`.
+- **PSR-4 namespaces**: `App\` -> `src/`, `Modules\` -> `modules/`, `App\Tests\` -> `tests/`.
 - **Secret hygiene**: Never commit `.env`, SQLite files (`var/*.sqlite`), real passwords, or API/agent tokens.
 - **No direct Twig leaks**: Keep Twig inside `phramecms/admin`'s `TwigTemplateRenderer` (use `TemplateRendererInterface`, `AdminResponder`, and `@namespace/...` templates; never depend on `Twig\Environment` in module contracts).
 - **Mandatory verification before committing**:
@@ -211,7 +212,7 @@ Register services via `$builder->autowire(MyService::class, [<TAG_CONSTANT>])` o
   bash -n bin/dev && composer check
   ```
   `composer check` enforces:
-  1. `composer lint` — `php -l` across `src/`, `tests/`, `public/`, `config/`, `bin/phrame`, `bin/phrame-mcp`
-  2. `composer stan` — PHPStan level `max` (`treatPhpDocTypesAsCertain: false`, `spaze/phpstan-disallowed-calls`)
+  1. `composer lint` — `php -l` across `src/`, `modules/`, `tests/`, `public/`, `config/`, `config/modules.php.example`, `bin/phrame`, `bin/phrame-mcp`
+  2. `composer stan` — PHPStan level `max` (`treatPhpDocTypesAsCertain: false`, `spaze/phpstan-disallowed-calls`) across `src/`, `modules/`, `tests/`, `config/`, `public/index.php`, `bin/phrame`, `bin/phrame-mcp`
   3. `composer cs:check` — PHP-CS-Fixer (`@PER-CS` + strict comparison/param/import rules; fix with `composer cs:fix`)
   4. `composer test` — PHPUnit test suite

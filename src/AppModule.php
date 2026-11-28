@@ -41,6 +41,7 @@ final readonly class AppModule implements ModuleInterface
 
     public function __construct(
         private string $defaultBaseUrl = 'http://127.0.0.1:8080',
+        private ?string $projectRoot = null,
     ) {}
 
     public function name(): string
@@ -63,6 +64,7 @@ final readonly class AppModule implements ModuleInterface
 
     public function register(ContainerBuilderInterface $builder): void
     {
+        $projectRoot = $this->projectRoot;
         $builder->singleton(
             SiteInstallCommand::class,
             static fn(ContainerInterface $container): SiteInstallCommand => new SiteInstallCommand(
@@ -71,6 +73,7 @@ final readonly class AppModule implements ModuleInterface
                 users: self::resolveTyped($container, UserRepositoryInterface::class),
                 agentTokenManager: self::resolveTyped($container, AgentTokenManager::class),
                 clock: self::resolveTyped($container, ClockInterface::class),
+                projectRoot: $projectRoot,
             ),
             [CliApplication::COMMAND_TAG],
         );

@@ -8,7 +8,8 @@ Requires the [`phramecms/cms`](https://git.itsup.dk/PhrameCMS/cms) metapackage (
 - `bin/phrame` — Structured CLI binary (`site:install`, `schema:install`, `user:login`, `user:password`, `modules:list`, `op:list`, `op:describe`, `op:run`, `--json`)
 - `bin/phrame-mcp` — Deny-by-default authenticated Stdio MCP server for local AI agents
 - `bin/dev` & `docker-dev/` — Optional local-development-only Docker Compose setup (`nginx` + `php:8.5-fpm-alpine`) with selectable database backend overlays (safe to delete if unused)
-- `config/modules.php` — Declarative project-local module registry (auto-loaded across HTTP, CLI, and MCP)
+- `modules/` — Dedicated root directory for site-specific custom PHP modules (PSR-4 namespace `Modules\`; official `phramecms/*` and community contrib modules stay in `vendor/`)
+- `config/modules.php.example` — Update-safe module registry template copied to `config/modules.php` by `./bin/phrame site:install` when missing (never overwritten; auto-loaded across HTTP, CLI, and MCP)
 - `config/sync/` — Git-tracked canonical JSON configuration sync directory
 
 ---
@@ -60,7 +61,7 @@ Install Composer dependencies inside the PHP container if `vendor/` is not yet p
 
 ### 2. Run the idempotent installer
 
-Initialize all database schemas, create the default `admin` role & administrator account, and mint a scoped AI Agent Token:
+Initialize all database schemas, scaffold `config/modules.php` from `config/modules.php.example` if missing, create the default `admin` role & administrator account, and mint a scoped AI Agent Token:
 
 ```bash
 ./bin/dev exec php ./bin/phrame site:install \
@@ -69,7 +70,7 @@ Initialize all database schemas, create the default `admin` role & administrator
   --agent-scopes='*'
 ```
 
-> Save the generated admin password and `plaintext_token` shown once in the output. Re-running `site:install` without `--issue-agent-token` is an idempotent no-op and never overwrites an existing admin password, whereas passing `--issue-agent-token` intentionally mints a new agent token on each invocation. Pass `--json` for machine-readable output.
+> Save the generated admin password and `plaintext_token` shown once in the output. Re-running `site:install` without `--issue-agent-token` is an idempotent no-op and never overwrites an existing admin password or `config/modules.php`, whereas passing `--issue-agent-token` intentionally mints a new agent token on each invocation. Pass `--json` for machine-readable output.
 
 ### 3. Open the Admin UI & verify the live HTTP API
 
@@ -269,7 +270,11 @@ Then apply it cleanly via `./bin/phrame op:run config.import --scopes=config.imp
 
 You can add custom project modules or third-party Composer modules without editing `AppBootstrap.php`, `public/index.php`, `bin/phrame`, or `bin/phrame-mcp`:
 
-### 1. Project-local modules (`config/modules.php`)
+### 1. Site-specific custom modules (`modules/` & `config/modules.php`)
+
+Place site-specific custom modules under the root `modules/<Feature>/` directory using the PSR-4 namespace `Modules\<Feature>\` (keeping `src/` focused on skeleton bootstrap plumbing and keeping official `phramecms/*` and community contrib modules in `vendor/` via Composer, with `phramecms/cms` as a pure metapackage).
+
+`phramecms/skeleton` tracks `config/modules.php.example` rather than `config/modules.php` so upstream skeleton updates never overwrite or conflict with your site's module registrations. Running `./bin/phrame site:install` automatically copies `config/modules.php.example` to `config/modules.php` if missing (and never overwrites an existing `config/modules.php`); commit your site's `config/modules.php` to your own project repository.
 
 Register `PhrameCms\Core\Contract\ModuleInterface` class-strings (zero-argument constructors) or configured instances in `config/modules.php`:
 
@@ -279,8 +284,8 @@ Register `PhrameCms\Core\Contract\ModuleInterface` class-strings (zero-argument 
 declare(strict_types=1);
 
 return [
-    App\Module\BlogModule::class,
-    new App\Module\CustomModule(featureFlag: true),
+    Modules\Blog\BlogModule::class,
+    new Modules\Custom\CustomModule(featureFlag: true),
 ];
 ```
 
@@ -410,7 +415,7 @@ Process environment variables always take precedence over values in `.env`.
 
 ## Verification & Quality Checks
 
-Run the full local verification suite (PHP syntax lint across `src/`, `tests/`, `public/`, `bin/`, PHPStan level max, PER-CS check, PHPUnit) plus `bin/dev` syntax validation:
+Run the full local verification suite (PHP syntax lint across `src/`, `modules/`, `tests/`, `public/`, `config/`, `bin/`, PHPStan level max, PER-CS check, PHPUnit) plus `bin/dev` syntax validation:
 
 ```bash
 bash -n bin/dev && composer check

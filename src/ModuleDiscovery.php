@@ -17,6 +17,7 @@ use RuntimeException;
 final class ModuleDiscovery
 {
     public const string DEFAULT_CONFIG_RELATIVE_PATH = 'config/modules.php';
+    public const string DEFAULT_CONFIG_EXAMPLE_RELATIVE_PATH = 'config/modules.php.example';
     public const string DEFAULT_INSTALLED_JSON_RELATIVE_PATH = 'vendor/composer/installed.json';
 
     /**

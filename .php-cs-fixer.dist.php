@@ -9,11 +9,13 @@ use PhpCsFixer\Runner\Parallel\ParallelConfigFactory;
 $finder = Finder::create()
     ->in([
         __DIR__ . '/src',
+        __DIR__ . '/modules',
         __DIR__ . '/tests',
         __DIR__ . '/public',
+        __DIR__ . '/config',
     ])
     ->append([
-        __DIR__ . '/config/modules.php',
+        __DIR__ . '/config/modules.php.example',
         __DIR__ . '/bin/phrame',
         __DIR__ . '/bin/phrame-mcp',
         __FILE__,

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Tests;
 
+use App\AppBootstrap;
 use App\AppConfig;
 use App\ModuleDiscovery;
 use App\Tests\Fixtures\AbstractInvalidModule;
@@ -12,6 +13,7 @@ use App\Tests\Fixtures\ConflictingNameModule;
 use App\Tests\Fixtures\FullStackCustomModule;
 use App\Tests\Fixtures\NotAModuleClass;
 use App\Tests\Fixtures\SecondaryCustomModule;
+use Composer\Autoload\ClassLoader;
 use PhrameCms\Core\Contract\ModuleInterface;
 use PhrameCms\Database\DatabaseModule;
 use PhrameCms\User\UserModule;
@@ -62,11 +64,26 @@ final class ModuleDiscoveryTest extends TestCase
         self::assertSame([], ModuleDiscovery::loadConfigFile($this->tempDir . '/config/modules.php'));
     }
 
-    public function testProjectRootConfigModulesFileReturnsValidModuleList(): void
+    public function testProjectRootConfigModulesExampleFileExistsAndReturnsEmptyList(): void
+    {
+        $examplePath = dirname(__DIR__) . '/config/modules.php.example';
+
+        self::assertFileExists($examplePath);
+
+        $raw = (static fn(string $file): mixed => require $file)($examplePath);
+        self::assertSame([], $raw);
+        self::assertSame([], ModuleDiscovery::loadConfigFile($examplePath));
+    }
+
+    public function testProjectRootConfigModulesFileIsOptionalAndValidWhenPresent(): void
     {
         $configPath = dirname(__DIR__) . '/config/modules.php';
 
-        self::assertFileExists($configPath);
+        if (!is_file($configPath)) {
+            self::assertSame([], ModuleDiscovery::loadConfigFile($configPath));
+
+            return;
+        }
 
         $raw = (static fn(string $file): mixed => require $file)($configPath);
         self::assertIsArray($raw);
@@ -83,6 +100,140 @@ final class ModuleDiscoveryTest extends TestCase
         $modules = ModuleDiscovery::loadConfigFile($configPath);
         self::assertTrue(array_is_list($modules));
         self::assertContainsOnlyInstancesOf(ModuleInterface::class, $modules);
+    }
+
+    public function testRootModulesDirectoryIsPsr4AutoloadedAndDiscoverable(): void
+    {
+        $projectRoot = dirname(__DIR__);
+        $modulesDir = $projectRoot . '/modules';
+        self::assertDirectoryExists($modulesDir);
+        self::assertFileExists($modulesDir . '/.gitkeep');
+
+        $composerRaw = file_get_contents($projectRoot . '/composer.json');
+        self::assertIsString($composerRaw);
+        $composerData = json_decode($composerRaw, true, 512, JSON_THROW_ON_ERROR);
+        self::assertIsArray($composerData);
+        self::assertIsArray($composerData['autoload'] ?? null);
+        self::assertIsArray($composerData['autoload']['psr-4'] ?? null);
+        self::assertSame('modules/', $composerData['autoload']['psr-4']['Modules\\'] ?? null);
+
+        $loaders = ClassLoader::getRegisteredLoaders();
+        self::assertNotEmpty($loaders);
+        $mappedModulesDirs = [];
+        foreach ($loaders as $loader) {
+            $prefixes = $loader->getPrefixesPsr4();
+            foreach ($prefixes['Modules\\'] ?? [] as $dir) {
+                $resolved = realpath($dir);
+                if ($resolved !== false) {
+                    $mappedModulesDirs[] = $resolved;
+                }
+            }
+        }
+        $realModulesDir = realpath($modulesDir);
+        self::assertIsString($realModulesDir);
+        self::assertContains($realModulesDir, $mappedModulesDirs);
+
+        // Verify a custom module placed under root modules/<Feature>/ is autoloaded via Modules\ and discovered cleanly.
+        $suffix = bin2hex(random_bytes(6));
+        $featureNamespace = 'TempDiscovery' . ucfirst($suffix);
+        $featureDir = $modulesDir . '/' . $featureNamespace;
+        $moduleFile = $featureDir . '/SampleModule.php';
+        $fqcn = 'Modules\\' . $featureNamespace . '\\SampleModule';
+        $moduleName = 'site.temp_' . $suffix;
+
+        mkdir($featureDir, 0o775, true);
+        try {
+            file_put_contents(
+                $moduleFile,
+                sprintf(
+                    <<<'PHP'
+                    <?php
+
+                    declare(strict_types=1);
+
+                    namespace Modules\%s;
+
+                    use PhrameCms\Core\Contract\ContainerBuilderInterface;
+                    use PhrameCms\Core\Contract\ModuleInterface;
+                    use Psr\Container\ContainerInterface;
+
+                    final readonly class SampleModule implements ModuleInterface
+                    {
+                        public function name(): string
+                        {
+                            return '%s';
+                        }
+
+                        /** @return list<string> */
+                        public function dependencies(): array
+                        {
+                            return [];
+                        }
+
+                        public function register(ContainerBuilderInterface $builder): void
+                        {
+                            $builder->singleton('%s.marker', static fn(): string => 'loaded-from-root-modules');
+                        }
+
+                        public function boot(ContainerInterface $container): void {}
+                    }
+                    PHP,
+                    $featureNamespace,
+                    $moduleName,
+                    $moduleName,
+                ),
+            );
+
+            $this->writeConfigModules(sprintf(
+                "<?php\n\ndeclare(strict_types=1);\n\nreturn [\\%s::class];\n",
+                $fqcn,
+            ));
+
+            $config = new AppConfig(
+                projectRoot: $this->tempDir,
+                dsn: 'memory://',
+                configSyncDir: $this->tempDir . '/config/sync',
+                discoverComposerModules: false,
+            );
+
+            $kernel = AppBootstrap::boot($config);
+            self::assertContains($moduleName, self::moduleNames($kernel->modules()));
+            self::assertSame('loaded-from-root-modules', $kernel->container()->get($moduleName . '.marker'));
+        } finally {
+            if (is_file($moduleFile)) {
+                unlink($moduleFile);
+            }
+            if (is_dir($featureDir)) {
+                rmdir($featureDir);
+            }
+        }
+    }
+
+    public function testQualityToolingConfigurationCoversModulesAndModulesConfigExample(): void
+    {
+        $projectRoot = dirname(__DIR__);
+
+        $composerRaw = file_get_contents($projectRoot . '/composer.json');
+        self::assertIsString($composerRaw);
+        $composerData = json_decode($composerRaw, true, 512, JSON_THROW_ON_ERROR);
+        self::assertIsArray($composerData);
+        self::assertIsArray($composerData['scripts'] ?? null);
+        $lintScript = $composerData['scripts']['lint'] ?? null;
+        self::assertIsString($lintScript);
+        self::assertStringContainsString('modules', $lintScript);
+        self::assertStringContainsString('config/modules.php.example', $lintScript);
+
+        $phpstanNeon = file_get_contents($projectRoot . '/phpstan.neon.dist');
+        self::assertIsString($phpstanNeon);
+        self::assertMatchesRegularExpression('/^\s*-\s+modules\s*$/m', $phpstanNeon);
+        self::assertMatchesRegularExpression('/^\s*-\s+config\s*$/m', $phpstanNeon);
+        self::assertStringNotContainsString('config/modules.php', $phpstanNeon);
+
+        $csFixer = file_get_contents($projectRoot . '/.php-cs-fixer.dist.php');
+        self::assertIsString($csFixer);
+        self::assertStringContainsString("'/modules'", $csFixer);
+        self::assertStringContainsString("'/config'", $csFixer);
+        self::assertStringContainsString("'/config/modules.php.example'", $csFixer);
     }
 
     public function testMissingFilesAreToleratedCleanly(): void
