@@ -8,12 +8,19 @@ use App\Command\SchemaInstallCommand;
 use App\Command\SiteInstallCommand;
 use App\Command\UserLoginCommand;
 use App\Command\UserPasswordCommand;
+use App\Http\WelcomeController;
+use App\Routing\WelcomeRouteProvider;
+use PhrameCms\Admin\Routing\AdminRouteProvider;
+use PhrameCms\Api\Routing\ApiRouteProvider;
 use PhrameCms\Cli\CliApplication;
 use PhrameCms\Core\Contract\ContainerBuilderInterface;
 use PhrameCms\Core\Contract\ModuleInterface;
 use PhrameCms\Core\Operation\OperationBus;
 use PhrameCms\Database\DatabaseModule;
 use PhrameCms\Database\Schema\SchemaInstallRunner;
+use PhrameCms\Mcp\Transport\McpRouteProvider;
+use PhrameCms\Routing\Contract\RouteProviderInterface;
+use PhrameCms\Routing\RoutingModule;
 use PhrameCms\User\Contract\OneTimeLoginManagerInterface;
 use PhrameCms\User\Contract\RoleRepositoryInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
@@ -21,6 +28,8 @@ use PhrameCms\User\Security\AgentTokenManager;
 use PhrameCms\User\UserModule;
 use Psr\Clock\ClockInterface;
 use Psr\Container\ContainerInterface;
+use Psr\Http\Message\ResponseFactoryInterface;
+use Psr\Http\Message\StreamFactoryInterface;
 use RuntimeException;
 
 /**
@@ -48,6 +57,7 @@ final readonly class AppModule implements ModuleInterface
             DatabaseModule::NAME,
             UserModule::NAME,
             'phrame.cli',
+            RoutingModule::NAME,
         ];
     }
 
@@ -91,6 +101,29 @@ final readonly class AppModule implements ModuleInterface
                 defaultBaseUrl: $defaultBaseUrl,
             ),
             [CliApplication::COMMAND_TAG],
+        );
+
+        $builder->singleton(
+            WelcomeController::class,
+            static fn(ContainerInterface $container): WelcomeController => new WelcomeController(
+                responseFactory: self::resolveTyped($container, ResponseFactoryInterface::class),
+                streamFactory: self::resolveTyped($container, StreamFactoryInterface::class),
+                hasAdmin: $container->has(AdminRouteProvider::class),
+                hasApi: $container->has(ApiRouteProvider::class),
+                hasMcp: $container->has(McpRouteProvider::class),
+            ),
+        );
+
+        $builder->singleton(
+            WelcomeRouteProvider::class,
+            static fn(ContainerInterface $container): WelcomeRouteProvider => new WelcomeRouteProvider(
+                controller: self::resolveTyped($container, WelcomeController::class),
+            ),
+        );
+        $builder->tag(
+            WelcomeRouteProvider::class,
+            RouteProviderInterface::SERVICE_TAG,
+            priority: WelcomeRouteProvider::ROUTE_PROVIDER_PRIORITY,
         );
     }
 

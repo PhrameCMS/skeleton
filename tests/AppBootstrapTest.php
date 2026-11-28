@@ -588,6 +588,7 @@ final class AppBootstrapTest extends TestCase
             'phrame.database',
             'phrame.user',
             'phrame.cli',
+            'phrame.routing',
         ], $module->dependencies());
     }
 
