@@ -303,6 +303,57 @@ final class DevEnvironmentTest extends TestCase
         self::assertStringContainsString('access.log = /proc/self/fd/2', $dockerfile);
     }
 
+    public function testPhpDockerfileInstallsRuntimeBashPackage(): void
+    {
+        $dockerfile = file_get_contents($this->projectRoot . '/docker-dev/php/Dockerfile');
+        self::assertIsString($dockerfile);
+
+        $withoutComments = preg_replace('/^\s*#.*$/m', '', $dockerfile);
+        self::assertIsString($withoutComments);
+
+        $normalized = preg_replace('/\\\\\r?\n/', ' ', $withoutComments);
+        self::assertIsString($normalized);
+
+        $matched = preg_match_all('/\bapk\s+add\b([^;&|\r\n#]+)/', $normalized, $apkMatches);
+        self::assertIsInt($matched);
+        self::assertGreaterThan(0, $matched, 'Expected at least one apk add command in docker-dev/php/Dockerfile.');
+
+        $installsRuntimeBash = false;
+        foreach ($apkMatches[1] as $apkArgs) {
+            $tokens = preg_split('/\s+/', trim($apkArgs), -1, PREG_SPLIT_NO_EMPTY);
+            self::assertIsArray($tokens);
+
+            $isVirtual = false;
+            foreach ($tokens as $token) {
+                if ($token === '--virtual' || str_starts_with($token, '--virtual=') || $token === '-t') {
+                    $isVirtual = true;
+                    break;
+                }
+            }
+
+            if ($isVirtual || !in_array('--no-cache', $tokens, true)) {
+                continue;
+            }
+
+            foreach ($tokens as $token) {
+                if ($token === 'bash' || preg_match('/^bash[=<>~]/', $token) === 1) {
+                    $installsRuntimeBash = true;
+                    break 2;
+                }
+            }
+        }
+
+        self::assertTrue(
+            $installsRuntimeBash,
+            'Expected docker-dev/php/Dockerfile to install the "bash" package in a non-virtual "apk add --no-cache" command.',
+        );
+        self::assertDoesNotMatchRegularExpression(
+            '/\bapk\s+del\b[^;&|\r\n#]*\bbash\b/',
+            $normalized,
+            'docker-dev/php/Dockerfile must not uninstall "bash" via apk del.',
+        );
+    }
+
     public function testBinDevExportsHostUidAndGidAndRespectsOverrides(): void
     {
         $sandbox = $this->createBinDevSandbox(withDotEnv: false);

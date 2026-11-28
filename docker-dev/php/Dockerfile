@@ -2,6 +2,7 @@ FROM php:8.5-fpm-alpine
 
 RUN set -eux; \
     apk add --no-cache \
+        bash \
         git \
         icu-libs \
         libpq \
