@@ -168,9 +168,9 @@ Register services via `$builder->autowire(MyService::class, [<TAG_CONSTANT>])` o
    - Use ONLY for intentionally public endpoints (e.g. health checks, public frontend pages, webhooks with their own signature check).
 3. **Admin session route (`meta: ['auth' => 'session']`)**:
    - **MUST** pair `meta: ['auth' => 'session']` with `middlewares: [AdminModule::SESSION_AUTH_MIDDLEWARE_SERVICE]`!
-   - `meta: ['auth' => 'session']` tells `BearerAuthMiddleware` to defer to `SessionAuthMiddleware`, which validates the `phrame_session` cookie (redirecting unauthenticated requests `302 -> /admin/login`), sets `BearerAuthMiddleware::ACTOR_ATTRIBUTE` (`phrame.actor`) and `SessionAuthMiddleware::SESSION_ATTRIBUTE` (`phrame.session`), and enforces CSRF validation (`_csrf` form field or `X-CSRF-Token` header) on every `POST`, `PUT`, `PATCH`, and `DELETE` request (`403` on failure).
+   - `meta: ['auth' => 'session']` tells `BearerAuthMiddleware` to defer to `PhrameCms\User\Http\SessionAuthMiddleware`, which validates the `phrame_session` cookie (redirecting unauthenticated requests `302 -> /admin/login`), sets `BearerAuthMiddleware::ACTOR_ATTRIBUTE` (`phrame.actor`) and `SessionAuthMiddleware::SESSION_ATTRIBUTE` (`phrame.session`), and enforces CSRF validation (`_csrf` form field or `X-CSRF-Token` header) on every `POST`, `PUT`, `PATCH`, and `DELETE` request (`403` on failure).
    - Render Admin pages with `AdminResponder::renderPage($request, '@my_module/page.html.twig', 'Title', $context)` (extends `layout.html.twig`, automatically supplies `nav_groups`, `actor`, `csrf_token`, and `theme`).
-   - Always enforce feature permissions in custom Admin controllers via `OperationBus` or `PolicyEnforcerInterface::assertAllowed()` (matching any `requiredPermission` set on `AdminMenuItem`).
+   - Always enforce feature permissions in custom Admin controllers via `OperationBus` or `PhrameCms\Core\Contract\PolicyEnforcerInterface::assertAllowed()` (matching any `requiredPermission` set on `AdminMenuItem`).
 
 ---
 

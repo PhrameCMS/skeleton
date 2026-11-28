@@ -48,6 +48,8 @@ docker compose -f docker-dev/compose.yaml -f docker-dev/compose.postgres.yaml up
 docker compose -f docker-dev/compose.yaml -f docker-dev/compose.mariadb.yaml up -d
 ```
 
+> **Root `.env` with raw `docker compose`:** Docker Compose resolves its default `.env` relative to `docker-dev/`, so the bare `docker compose -f docker-dev/compose.yaml ...` commands work out of the box when no root `.env` exists, but ignore a project-root `.env` (`PHRAME_HTTP_PORT`, `PHRAME_DB_*`, etc.). If you customize `.env` in the project root, use `./bin/dev` (which passes `--env-file .env` automatically when `.env` exists) or pass `--env-file .env` explicitly (e.g. `docker compose --env-file .env -f docker-dev/compose.yaml up -d`).
+
 Install Composer dependencies inside the PHP container if `vendor/` is not yet present:
 
 ```bash
@@ -67,7 +69,7 @@ Initialize all database schemas, create the default `admin` role & administrator
   --agent-scopes='*'
 ```
 
-> Save the generated admin password and `plaintext_token` shown once in the output. Re-running `site:install` is 100% idempotent and never overwrites an existing admin password. Pass `--json` for machine-readable output.
+> Save the generated admin password and `plaintext_token` shown once in the output. Re-running `site:install` without `--issue-agent-token` is an idempotent no-op and never overwrites an existing admin password, whereas passing `--issue-agent-token` intentionally mints a new agent token on each invocation. Pass `--json` for machine-readable output.
 
 ### 3. Open the Admin UI & verify the live HTTP API
 
@@ -376,7 +378,7 @@ Add `--json` to any command for structured JSON output, or `--actor-id=<admin-us
 | :--- | :--- | :--- |
 | `PHRAME_DSN` | `sqlite:<project-root>/var/phrame.sqlite` | Database DSN (`sqlite:...`, `pgsql://...`, `mysql://...`, `memory://`) |
 | `PHRAME_CONFIG_SYNC_DIR` | `<project-root>/config/sync` | Canonical JSON configuration sync directory |
-| `PHRAME_DEBUG` | `0` | Enable detailed error diagnostics (`1`/`true` in local dev only; keep `0` in production) |
+| `PHRAME_DEBUG` | `0` (`1` in `docker-dev/compose.yaml`) | Enable detailed error diagnostics (`1`/`true` in local dev only; keep `0` in production) |
 | `PHRAME_DISCOVER_COMPOSER_MODULES` | `1` | Automatically discover installed Composer packages declaring `extra.phramecms.modules` (`0`/`false` to disable) |
 | `PHRAME_ADMIN_SECURE_COOKIE` | `0` | Enforce the `Secure` attribute on `/admin` session cookies (`0` for local HTTP dev; set to `1` in HTTPS production) |
 | `PHRAME_ADMIN_TEMPLATES_DIR` | `<project-root>/templates/admin` *(when present)* | Optional project-level Admin Twig template override directory |
