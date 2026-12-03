@@ -50,6 +50,7 @@ final class SiteInstallCommandTest extends TestCase
         'phrame_entity_revisions',
         'phrame_entity_references',
         'phrame_entity_field_index',
+        'phrame_entity_unique_values',
         'phrame_proposals',
     ];
 
@@ -475,6 +476,7 @@ final class SiteInstallCommandTest extends TestCase
             'phrame_entity_revisions',
             'phrame_entity_references',
             'phrame_entity_field_index',
+            'phrame_entity_unique_values',
             'phrame_proposals',
         ], $capturedJson['schemas_installed']);
         self::assertTrue($proposalConnection->schema()->hasTable('phrame_proposals'));

@@ -2,7 +2,7 @@
 
 Runnable PHP 8.5 starter project template for **PhrameCMS** (`composer create-project phramecms/skeleton`).
 
-Requires the [`phramecms/cms`](https://git.itsup.dk/PhrameCMS/cms) metapackage (bundling `core` and all 10 official modules) and provides thin, production-safe entrypoints to run a live PhrameCMS instance:
+Requires the [`phramecms/cms`](https://github.com/PhrameCMS/cms) metapackage (bundling `core` and all 10 official modules) and provides thin, production-safe entrypoints to run a live PhrameCMS instance:
 
 - `public/index.php` — PSR-7/PSR-15 HTTP SAPI entrypoint (Admin UI at `/admin`, Headless REST API, OpenAPI 3.1, Streamable HTTP MCP)
 - `bin/phrame` — Structured CLI binary (`site:install`, `schema:install`, `user:login`, `user:password`, `modules:list`, `op:list`, `op:describe`, `op:run`, `--json`)
