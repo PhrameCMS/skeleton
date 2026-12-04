@@ -97,7 +97,7 @@ Stop containers when finished:
 ### 1. Create the project and install dependencies
 
 ```bash
-composer create-project phramecms/skeleton my-phrame-site --stability=dev
+composer create-project phramecms/skeleton my-phrame-site
 cd my-phrame-site
 ```
 
