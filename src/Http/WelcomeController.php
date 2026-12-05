@@ -92,6 +92,7 @@ final readonly class WelcomeController
             <meta charset="utf-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
             <title>PhrameCMS</title>
+            <link rel="icon" type="image/svg+xml" href="/favicon.svg">
             <style>
             body{font-family:system-ui,-apple-system,sans-serif;max-width:42rem;margin:3rem auto;padding:0 1.25rem;line-height:1.6;color:#111827;background:#ffffff}
             h1{font-size:1.75rem;margin-bottom:.25rem}
