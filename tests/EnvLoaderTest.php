@@ -158,8 +158,62 @@ final class EnvLoaderTest extends TestCase
             self::assertSame('from_process', $loaded[$key]);
             self::assertSame('from_file', $loaded[$fileOnlyKey]);
             self::assertSame('from_process', getenv($key));
+            self::assertArrayNotHasKey($fileOnlyKey, $_ENV);
+            self::assertArrayNotHasKey($fileOnlyKey, $_SERVER);
         } finally {
             putenv($key);
+        }
+    }
+
+    public function testPopulateCopiesNonEmptyValuesWithoutClobberingExistingProcessEnv(): void
+    {
+        $suffix = strtoupper(bin2hex(random_bytes(4)));
+        $newKey = 'PHRAME_POPULATE_NEW_' . $suffix;
+        $emptyValueKey = 'PHRAME_POPULATE_EMPTY_' . $suffix;
+        $existingKey = 'PHRAME_POPULATE_EXISTING_' . $suffix;
+        $emptyExistingKey = 'PHRAME_POPULATE_EMPTY_EXISTING_' . $suffix;
+
+        $_ENV[$existingKey] = 'existing_env';
+        $_SERVER[$existingKey] = 'existing_server';
+        $_ENV[$emptyExistingKey] = '';
+        $_SERVER[$emptyExistingKey] = '';
+
+        try {
+            EnvLoader::populate([
+                $newKey => 'loaded_value',
+                $emptyValueKey => '',
+                $existingKey => 'from_dotenv',
+                $emptyExistingKey => 'filled_value',
+            ]);
+
+            self::assertSame('loaded_value', $_ENV[$newKey] ?? null);
+            self::assertSame('loaded_value', $_SERVER[$newKey] ?? null);
+            self::assertArrayNotHasKey($emptyValueKey, $_ENV);
+            self::assertArrayNotHasKey($emptyValueKey, $_SERVER);
+            self::assertSame('existing_env', $_ENV[$existingKey] ?? null);
+            self::assertSame('existing_server', $_SERVER[$existingKey] ?? null);
+            self::assertSame('filled_value', $_ENV[$emptyExistingKey] ?? null);
+            self::assertSame('filled_value', $_SERVER[$emptyExistingKey] ?? null);
+        } finally {
+            foreach ([$newKey, $emptyValueKey, $existingKey, $emptyExistingKey] as $key) {
+                unset($_ENV[$key], $_SERVER[$key]);
+            }
+        }
+    }
+
+    public function testPopulateSkipsEmptyEntryWithoutShadowingExistingValue(): void
+    {
+        $key = 'PHRAME_POPULATE_SHADOW_' . strtoupper(bin2hex(random_bytes(4)));
+        $_ENV[$key] = 'keep_me';
+        $_SERVER[$key] = 'keep_me';
+
+        try {
+            EnvLoader::populate([$key => '']);
+
+            self::assertSame('keep_me', $_ENV[$key] ?? null);
+            self::assertSame('keep_me', $_SERVER[$key] ?? null);
+        } finally {
+            unset($_ENV[$key], $_SERVER[$key]);
         }
     }
 }

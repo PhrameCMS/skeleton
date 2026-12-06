@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App;
 
 use RuntimeException;
+use SensitiveParameter;
 
 /**
  * Minimal, zero-dependency `.env` file parser.
@@ -46,6 +47,29 @@ final class EnvLoader
         }
 
         return $existing;
+    }
+
+    /**
+     * Populates non-empty environment values into `$_ENV` and `$_SERVER` without
+     * overriding keys already defined in the process environment.
+     *
+     * @param array<string, string> $env
+     */
+    public static function populate(#[SensitiveParameter] array $env): void
+    {
+        foreach ($env as $key => $value) {
+            if ($value === '') {
+                continue;
+            }
+
+            if (!array_key_exists($key, $_ENV) || $_ENV[$key] === '') {
+                $_ENV[$key] = $value;
+            }
+
+            if (!array_key_exists($key, $_SERVER) || $_SERVER[$key] === '') {
+                $_SERVER[$key] = $value;
+            }
+        }
     }
 
     /**

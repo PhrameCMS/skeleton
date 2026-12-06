@@ -42,6 +42,7 @@ require dirname(__DIR__) . '/vendor/autoload.php';
 (static function (): void {
     $projectRoot = dirname(__DIR__);
     $env = EnvLoader::load($projectRoot . '/.env');
+    EnvLoader::populate($env);
     $config = AppConfig::fromEnvironment($projectRoot, $env);
     $kernel = AppBootstrap::boot($config);
     $container = $kernel->container();
