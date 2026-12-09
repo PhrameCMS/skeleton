@@ -13,12 +13,14 @@ use Nyholm\Psr7\Factory\Psr17Factory;
 use PhrameCms\Cli\CliApplication;
 use PhrameCms\Cli\ExitCode;
 use PhrameCms\Routing\HttpKernel;
+use PhrameCms\Routing\Middleware\CsrfMiddleware;
 use PhrameCms\User\Contract\OneTimeLoginManagerInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
 use PhrameCms\User\Http\SessionCookie;
 use PhrameCms\User\Model\User;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Psr\Http\Message\ResponseInterface;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use SplFileInfo;
@@ -88,20 +90,28 @@ final class UserLoginCommandTest extends TestCase
         self::assertSame(200, $getResponse->getStatusCode());
         self::assertSame('no-referrer', $getResponse->getHeaderLine('Referrer-Policy'));
         self::assertSame('no-store', $getResponse->getHeaderLine('Cache-Control'));
-        self::assertStringContainsString('Log in as admin', (string) $getResponse->getBody());
+        $getBody = (string) $getResponse->getBody();
+        self::assertStringContainsString('Log in as admin', $getBody);
+
+        $csrfCookie = self::extractCookieValue($getResponse, CsrfMiddleware::DEFAULT_COOKIE_NAME);
+        $csrfToken = self::extractCsrfToken($getBody);
+        self::assertNotSame('', $csrfCookie);
+        self::assertSame($csrfCookie, $csrfToken);
 
         $postResponse = $env['httpKernel']->handle(
             $psr17
                 ->createServerRequest('POST', 'https://cms.local:8443/admin/login/one-time')
                 ->withHeader('Content-Type', 'application/x-www-form-urlencoded')
-                ->withBody($psr17->createStream(http_build_query(['token' => $token]))),
+                ->withCookieParams([CsrfMiddleware::DEFAULT_COOKIE_NAME => $csrfCookie])
+                ->withBody($psr17->createStream(http_build_query([
+                    'token' => $token,
+                    CsrfMiddleware::CSRF_FIELD => $csrfToken,
+                ]))),
         );
         self::assertSame(303, $postResponse->getStatusCode());
         self::assertSame('/admin', $postResponse->getHeaderLine('Location'));
-        $setCookie = $postResponse->getHeaderLine('Set-Cookie');
-        self::assertStringContainsString(SessionCookie::DEFAULT_NAME . '=', $setCookie);
 
-        $sessionToken = self::extractCookieValue($setCookie, SessionCookie::DEFAULT_NAME);
+        $sessionToken = self::extractCookieValue($postResponse, SessionCookie::DEFAULT_NAME);
         self::assertNotSame('', $sessionToken);
 
         $dashboard = $env['httpKernel']->handle(
@@ -408,14 +418,23 @@ final class UserLoginCommandTest extends TestCase
         return $decoded;
     }
 
-    private static function extractCookieValue(string $setCookieHeader, string $cookieName): string
+    private static function extractCookieValue(ResponseInterface $response, string $cookieName): string
     {
-        $prefix = $cookieName . '=';
-        foreach (explode(';', $setCookieHeader) as $part) {
-            $trimmed = trim($part);
-            if (str_starts_with($trimmed, $prefix)) {
-                return substr($trimmed, strlen($prefix));
+        $pattern = sprintf('/(?:^|;\s*)%s=([^;]+)/', preg_quote($cookieName, '/'));
+
+        foreach ($response->getHeader('Set-Cookie') as $header) {
+            if (preg_match($pattern, $header, $matches) === 1) {
+                return $matches[1];
             }
+        }
+
+        return '';
+    }
+
+    private static function extractCsrfToken(string $html): string
+    {
+        if (preg_match('/name="_csrf"\s+value="([^"]+)"/', $html, $matches) === 1) {
+            return html_entity_decode($matches[1], ENT_QUOTES | ENT_HTML5, 'UTF-8');
         }
 
         return '';
