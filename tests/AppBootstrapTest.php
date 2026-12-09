@@ -29,6 +29,7 @@ use PhrameCms\Mcp\Protocol\JsonRpcRequest;
 use PhrameCms\Proposal\Contract\ProposalRepositoryInterface;
 use PhrameCms\Proposal\Storage\ProposalSchemaInstaller;
 use PhrameCms\Routing\HttpKernel;
+use PhrameCms\Routing\Middleware\CsrfMiddleware;
 use PhrameCms\User\Contract\TokenAuthenticatorInterface;
 use PhrameCms\User\Http\SessionCookie;
 use PHPUnit\Framework\TestCase;
@@ -310,14 +311,7 @@ final class AppBootstrapTest extends TestCase
         self::assertSame(302, $unauthProposals->getStatusCode());
         self::assertSame('/admin/login', $unauthProposals->getHeaderLine('Location'));
 
-        $loginResponse = $httpKernel->handle(
-            (new ServerRequest('POST', 'http://127.0.0.1:8080/admin/login'))
-                ->withHeader('Content-Type', 'application/x-www-form-urlencoded')
-                ->withParsedBody([
-                    'username' => 'admin',
-                    'password' => 'ProposalAdmin123!',
-                ]),
-        );
+        $loginResponse = self::submitAdminLogin($httpKernel, 'admin', 'ProposalAdmin123!');
         self::assertSame(302, $loginResponse->getStatusCode());
         $sessionToken = self::extractSessionCookie($loginResponse);
         self::assertNotSame('', $sessionToken);
@@ -365,21 +359,28 @@ final class AppBootstrapTest extends TestCase
         self::assertStringContainsString('PhrameCMS Admin', $loginHtml);
         self::assertStringContainsString('action="/admin/login"', $loginHtml);
 
+        $loginCsrfCookie = self::extractCookie($loginFormResponse, CsrfMiddleware::DEFAULT_COOKIE_NAME);
+        $loginCsrfToken = self::extractCsrfToken($loginHtml);
+        self::assertNotSame('', $loginCsrfCookie);
+        self::assertSame($loginCsrfCookie, $loginCsrfToken);
+
         $unauthResponse = $httpKernel->handle(new ServerRequest('GET', '/admin'));
         self::assertSame(302, $unauthResponse->getStatusCode());
         self::assertSame('/admin/login', $unauthResponse->getHeaderLine('Location'));
 
         $loginSubmit = (new ServerRequest('POST', 'http://127.0.0.1:8080/admin/login'))
             ->withHeader('Content-Type', 'application/x-www-form-urlencoded')
+            ->withCookieParams([CsrfMiddleware::DEFAULT_COOKIE_NAME => $loginCsrfCookie])
             ->withParsedBody([
                 'username' => 'admin',
                 'password' => 'AdminPass123!',
+                CsrfMiddleware::CSRF_FIELD => $loginCsrfToken,
             ]);
         $loginResponse = $httpKernel->handle($loginSubmit);
         self::assertSame(302, $loginResponse->getStatusCode());
         self::assertSame('/admin', $loginResponse->getHeaderLine('Location'));
 
-        $setCookie = $loginResponse->getHeaderLine('Set-Cookie');
+        $setCookie = self::findSetCookieHeader($loginResponse, SessionCookie::DEFAULT_NAME);
         self::assertStringContainsString(SessionCookie::DEFAULT_NAME . '=', $setCookie);
         self::assertStringContainsString('HttpOnly', $setCookie);
         self::assertStringNotContainsString('; Secure', $setCookie);
@@ -397,15 +398,17 @@ final class AppBootstrapTest extends TestCase
         self::assertStringContainsString('Content Model', $dashboardHtml);
 
         // Verify direct HTTPS requests still auto-set Secure when adminSecureCookie is false
-        $httpsLoginSubmit = (new ServerRequest('POST', 'https://example.test/admin/login'))
-            ->withHeader('Content-Type', 'application/x-www-form-urlencoded')
-            ->withParsedBody([
-                'username' => 'admin',
-                'password' => 'AdminPass123!',
-            ]);
-        $httpsLoginResponse = $httpKernel->handle($httpsLoginSubmit);
+        $httpsLoginResponse = self::submitAdminLogin(
+            $httpKernel,
+            'admin',
+            'AdminPass123!',
+            'https://example.test/admin/login',
+        );
         self::assertSame(302, $httpsLoginResponse->getStatusCode());
-        self::assertStringContainsString('; Secure', $httpsLoginResponse->getHeaderLine('Set-Cookie'));
+        self::assertStringContainsString(
+            '; Secure',
+            self::findSetCookieHeader($httpsLoginResponse, SessionCookie::DEFAULT_NAME),
+        );
 
         // Verify PHRAME_ADMIN_SECURE_COOKIE=1 enforces the Secure attribute even over HTTP (behind TLS proxy)
         $secureKernel = AppBootstrap::boot(new AppConfig(
@@ -423,15 +426,12 @@ final class AppBootstrapTest extends TestCase
 
         $this->runSiteInstall($secureCli, 'SecurePass123!');
 
-        $secureLoginSubmit = (new ServerRequest('POST', 'http://127.0.0.1:8080/admin/login'))
-            ->withHeader('Content-Type', 'application/x-www-form-urlencoded')
-            ->withParsedBody([
-                'username' => 'admin',
-                'password' => 'SecurePass123!',
-            ]);
-        $secureLoginResponse = $secureHttpKernel->handle($secureLoginSubmit);
+        $secureLoginResponse = self::submitAdminLogin($secureHttpKernel, 'admin', 'SecurePass123!');
         self::assertSame(302, $secureLoginResponse->getStatusCode());
-        self::assertStringContainsString('; Secure', $secureLoginResponse->getHeaderLine('Set-Cookie'));
+        self::assertStringContainsString(
+            '; Secure',
+            self::findSetCookieHeader($secureLoginResponse, SessionCookie::DEFAULT_NAME),
+        );
     }
 
     public function testAdminTemplateAndAssetOverridesRenderOverrideAndFallBackToBuiltIns(): void
@@ -480,11 +480,18 @@ final class AppBootstrapTest extends TestCase
         self::assertStringContainsString('action="/admin/login"', $loginHtml);
 
         // Sign in and verify GET /admin falls back cleanly to built-in phramecms/admin templates
+        $overrideCsrfCookie = self::extractCookie($loginResponse, CsrfMiddleware::DEFAULT_COOKIE_NAME);
+        $overrideCsrfToken = self::extractCsrfToken($loginHtml);
+        self::assertNotSame('', $overrideCsrfCookie);
+        self::assertSame($overrideCsrfCookie, $overrideCsrfToken);
+
         $loginSubmit = (new ServerRequest('POST', 'http://127.0.0.1:8080/admin/login'))
             ->withHeader('Content-Type', 'application/x-www-form-urlencoded')
+            ->withCookieParams([CsrfMiddleware::DEFAULT_COOKIE_NAME => $overrideCsrfCookie])
             ->withParsedBody([
                 'username' => 'admin',
                 'password' => 'OverridePass123!',
+                CsrfMiddleware::CSRF_FIELD => $overrideCsrfToken,
             ]);
         $postLoginResponse = $httpKernel->handle($loginSubmit);
         self::assertSame(302, $postLoginResponse->getStatusCode());
@@ -804,14 +811,67 @@ final class AppBootstrapTest extends TestCase
         }
     }
 
+    private static function submitAdminLogin(
+        HttpKernel $httpKernel,
+        string $username,
+        string $password,
+        string $uri = 'http://127.0.0.1:8080/admin/login',
+    ): ResponseInterface {
+        $formResponse = $httpKernel->handle(new ServerRequest('GET', $uri));
+        self::assertSame(200, $formResponse->getStatusCode());
+
+        $csrfCookie = self::extractCookie($formResponse, CsrfMiddleware::DEFAULT_COOKIE_NAME);
+        $csrfToken = self::extractCsrfToken((string) $formResponse->getBody());
+        self::assertNotSame('', $csrfCookie);
+        self::assertSame($csrfCookie, $csrfToken);
+
+        return $httpKernel->handle(
+            (new ServerRequest('POST', $uri))
+                ->withHeader('Content-Type', 'application/x-www-form-urlencoded')
+                ->withCookieParams([CsrfMiddleware::DEFAULT_COOKIE_NAME => $csrfCookie])
+                ->withParsedBody([
+                    'username' => $username,
+                    'password' => $password,
+                    CsrfMiddleware::CSRF_FIELD => $csrfToken,
+                ]),
+        );
+    }
+
     private static function extractSessionCookie(ResponseInterface $response): string
     {
-        $pattern = sprintf('/(?:^|;\s*)%s=([^;]+)/', preg_quote(SessionCookie::DEFAULT_NAME, '/'));
+        return self::extractCookie($response, SessionCookie::DEFAULT_NAME);
+    }
+
+    private static function extractCookie(ResponseInterface $response, string $cookieName): string
+    {
+        $pattern = sprintf('/(?:^|;\s*)%s=([^;]+)/', preg_quote($cookieName, '/'));
 
         foreach ($response->getHeader('Set-Cookie') as $header) {
             if (preg_match($pattern, $header, $matches) === 1) {
                 return $matches[1];
             }
+        }
+
+        return '';
+    }
+
+    private static function findSetCookieHeader(ResponseInterface $response, string $cookieName): string
+    {
+        $prefix = $cookieName . '=';
+
+        foreach ($response->getHeader('Set-Cookie') as $header) {
+            if (str_starts_with($header, $prefix)) {
+                return $header;
+            }
+        }
+
+        return '';
+    }
+
+    private static function extractCsrfToken(string $html): string
+    {
+        if (preg_match('/name="_csrf"\s+value="([^"]+)"/', $html, $matches) === 1) {
+            return html_entity_decode($matches[1], ENT_QUOTES | ENT_HTML5, 'UTF-8');
         }
 
         return '';

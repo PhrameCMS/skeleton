@@ -13,6 +13,7 @@ use PhrameCms\Admin\Http\AdminResponder;
 use PhrameCms\Cli\ExitCode;
 use PhrameCms\Mcp\Contract\McpServerInterface;
 use PhrameCms\Routing\HttpKernel;
+use PhrameCms\Routing\Middleware\CsrfMiddleware;
 use PhrameCms\User\Contract\TokenAuthenticatorInterface;
 use PhrameCms\User\Http\SessionCookie;
 use PHPUnit\Framework\TestCase;
@@ -382,15 +383,22 @@ final class EndToEndSmokeTest extends TestCase
         self::assertStringContainsString('PhrameCMS Admin', $adminLoginHtml);
         self::assertStringContainsString('action="/admin/login"', $adminLoginHtml);
 
+        $csrfCookie = self::extractCookie($adminLoginFormResponse, CsrfMiddleware::DEFAULT_COOKIE_NAME);
+        $csrfToken = self::extractCsrfToken($adminLoginHtml);
+        self::assertNotSame('', $csrfCookie);
+        self::assertSame($csrfCookie, $csrfToken);
+
         $adminUnauthResponse = $httpKernel->handle(new ServerRequest('GET', '/admin'));
         self::assertSame(302, $adminUnauthResponse->getStatusCode());
         self::assertSame('/admin/login', $adminUnauthResponse->getHeaderLine('Location'));
 
         $adminLoginSubmit = (new ServerRequest('POST', '/admin/login'))
             ->withHeader('Content-Type', 'application/x-www-form-urlencoded')
+            ->withCookieParams([CsrfMiddleware::DEFAULT_COOKIE_NAME => $csrfCookie])
             ->withParsedBody([
                 'username' => $adminUsername,
                 'password' => $adminPassword,
+                CsrfMiddleware::CSRF_FIELD => $csrfToken,
             ]);
         $adminLoginResponse = $httpKernel->handle($adminLoginSubmit);
         self::assertSame(302, $adminLoginResponse->getStatusCode());
@@ -508,12 +516,26 @@ final class EndToEndSmokeTest extends TestCase
 
     private static function extractSessionCookie(ResponseInterface $response): string
     {
-        $pattern = sprintf('/(?:^|;\s*)%s=([^;]+)/', preg_quote(SessionCookie::DEFAULT_NAME, '/'));
+        return self::extractCookie($response, SessionCookie::DEFAULT_NAME);
+    }
+
+    private static function extractCookie(ResponseInterface $response, string $cookieName): string
+    {
+        $pattern = sprintf('/(?:^|;\s*)%s=([^;]+)/', preg_quote($cookieName, '/'));
 
         foreach ($response->getHeader('Set-Cookie') as $header) {
             if (preg_match($pattern, $header, $matches) === 1) {
                 return $matches[1];
             }
+        }
+
+        return '';
+    }
+
+    private static function extractCsrfToken(string $html): string
+    {
+        if (preg_match('/name="_csrf"\s+value="([^"]+)"/', $html, $matches) === 1) {
+            return html_entity_decode($matches[1], ENT_QUOTES | ENT_HTML5, 'UTF-8');
         }
 
         return '';

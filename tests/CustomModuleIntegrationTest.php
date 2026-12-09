@@ -29,6 +29,7 @@ use PhrameCms\Database\Contract\ConnectionInterface;
 use PhrameCms\Mcp\Contract\McpServerInterface;
 use PhrameCms\Mcp\Protocol\JsonRpcRequest;
 use PhrameCms\Routing\HttpKernel;
+use PhrameCms\Routing\Middleware\CsrfMiddleware;
 use PhrameCms\User\Contract\TokenAuthenticatorInterface;
 use PhrameCms\User\Http\SessionCookie;
 use PHPUnit\Framework\TestCase;
@@ -633,12 +634,22 @@ final class CustomModuleIntegrationTest extends TestCase
 
     private function loginAdmin(HttpKernel $httpKernel, string $username, string $password): string
     {
+        $formResponse = $httpKernel->handle(new ServerRequest('GET', '/admin/login'));
+        self::assertSame(200, $formResponse->getStatusCode());
+
+        $csrfCookie = self::extractCookie($formResponse, CsrfMiddleware::DEFAULT_COOKIE_NAME);
+        $csrfToken = $this->extractCsrfToken((string) $formResponse->getBody());
+        self::assertNotSame('', $csrfCookie);
+        self::assertSame($csrfCookie, $csrfToken);
+
         $response = $httpKernel->handle(
             (new ServerRequest('POST', '/admin/login'))
                 ->withHeader('Content-Type', 'application/x-www-form-urlencoded')
+                ->withCookieParams([CsrfMiddleware::DEFAULT_COOKIE_NAME => $csrfCookie])
                 ->withParsedBody([
                     'username' => $username,
                     'password' => $password,
+                    CsrfMiddleware::CSRF_FIELD => $csrfToken,
                 ]),
         );
 
@@ -662,7 +673,12 @@ final class CustomModuleIntegrationTest extends TestCase
 
     private static function extractSessionCookie(ResponseInterface $response): string
     {
-        $pattern = sprintf('/(?:^|;\s*)%s=([^;]+)/', preg_quote(SessionCookie::DEFAULT_NAME, '/'));
+        return self::extractCookie($response, SessionCookie::DEFAULT_NAME);
+    }
+
+    private static function extractCookie(ResponseInterface $response, string $cookieName): string
+    {
+        $pattern = sprintf('/(?:^|;\s*)%s=([^;]+)/', preg_quote($cookieName, '/'));
 
         foreach ($response->getHeader('Set-Cookie') as $header) {
             if (preg_match($pattern, $header, $matches) === 1) {
