@@ -9,7 +9,7 @@ use App\AppConfig;
 use App\AppModule;
 use App\Tests\Fixtures\FullStackCustomModule;
 use Nyholm\Psr7\ServerRequest;
-use PhrameCms\Admin\Contract\TemplateRendererInterface;
+use PhrameCms\Admin\AdminModule;
 use PhrameCms\Admin\Http\AdminResponder;
 use PhrameCms\Cli\CliApplication;
 use PhrameCms\Cli\ExitCode;
@@ -24,12 +24,18 @@ use PhrameCms\Core\Contract\ModuleInterface;
 use PhrameCms\Core\Operation\OperationBus;
 use PhrameCms\Core\Operation\OperationRegistry;
 use PhrameCms\Database\Contract\ConnectionInterface;
+use PhrameCms\Form\FormProcessor;
 use PhrameCms\Mcp\Contract\McpServerInterface;
 use PhrameCms\Mcp\Protocol\JsonRpcRequest;
 use PhrameCms\Proposal\Contract\ProposalRepositoryInterface;
 use PhrameCms\Proposal\Storage\ProposalSchemaInstaller;
 use PhrameCms\Routing\HttpKernel;
 use PhrameCms\Routing\Middleware\CsrfMiddleware;
+use PhrameCms\Routing\RouteCollection;
+use PhrameCms\Theme\Contract\HtmlResponderInterface;
+use PhrameCms\Theme\Contract\SiteThemeInterface;
+use PhrameCms\Theme\Contract\TemplateRendererInterface;
+use PhrameCms\Theme\ThemeModule;
 use PhrameCms\User\Contract\TokenAuthenticatorInterface;
 use PhrameCms\User\Http\SessionCookie;
 use PHPUnit\Framework\TestCase;
@@ -75,7 +81,7 @@ final class AppBootstrapTest extends TestCase
         rmdir($this->tempDir);
     }
 
-    public function testBootsAllTenOfficialModulesOnMemoryConnection(): void
+    public function testBootsAllTwelveOfficialModulesOnMemoryConnection(): void
     {
         $config = new AppConfig(
             projectRoot: $this->tempDir,
@@ -94,13 +100,15 @@ final class AppBootstrapTest extends TestCase
             $kernel->modules(),
         );
 
-        self::assertCount(11, $moduleNames);
+        self::assertCount(13, $moduleNames);
         foreach ([
             'phrame.database',
             'phrame.config',
             'phrame.routing',
             'phrame.user',
             'phrame.entity',
+            'phrame.theme',
+            'phrame.form',
             'phrame.proposal',
             'phrame.api',
             'phrame.mcp',
@@ -118,11 +126,28 @@ final class AppBootstrapTest extends TestCase
         self::assertInstanceOf(McpServerInterface::class, $container->get(McpServerInterface::class));
         self::assertInstanceOf(ProposalRepositoryInterface::class, $container->get(ProposalRepositoryInterface::class));
         self::assertInstanceOf(ProposalSchemaInstaller::class, $container->get(ProposalSchemaInstaller::class));
-        self::assertInstanceOf(TemplateRendererInterface::class, $container->get(TemplateRendererInterface::class));
+        $siteRenderer = $container->get(TemplateRendererInterface::class);
+        $adminRenderer = $container->get(AdminModule::RENDERER_SERVICE);
+        self::assertInstanceOf(TemplateRendererInterface::class, $siteRenderer);
+        self::assertInstanceOf(TemplateRendererInterface::class, $adminRenderer);
+        self::assertNotSame($siteRenderer, $adminRenderer);
+        self::assertInstanceOf(HtmlResponderInterface::class, $container->get(HtmlResponderInterface::class));
+        self::assertInstanceOf(FormProcessor::class, $container->get(FormProcessor::class));
         self::assertInstanceOf(AdminResponder::class, $container->get(AdminResponder::class));
         self::assertInstanceOf(DatabaseConfigStorage::class, $container->get(ConfigStorageInterface::class));
         self::assertInstanceOf(DatabaseSnapshotStore::class, $container->get(SnapshotStoreInterface::class));
         self::assertInstanceOf(FileConfigStorage::class, $container->get(ConfigModule::SYNC_STORAGE_SERVICE));
+
+        // Headless skeleton (zero SiteThemeInterface) registers zero /theme/assets/* routes
+        $routes = $container->get(RouteCollection::class);
+        self::assertInstanceOf(RouteCollection::class, $routes);
+        foreach ($routes->all() as $route) {
+            self::assertStringNotContainsString(
+                '/theme/assets',
+                $route->path,
+                sprintf('Headless skeleton must not register public theme asset route "%s".', $route->path),
+            );
+        }
     }
 
     public function testBootsExtraModulesAlongsideOfficialModules(): void
@@ -151,7 +176,7 @@ final class AppBootstrapTest extends TestCase
         $kernel = AppBootstrap::boot($config, [$extraModule]);
 
         self::assertSame('registered', $kernel->container()->get('app.test_marker'));
-        self::assertCount(12, $kernel->modules());
+        self::assertCount(14, $kernel->modules());
     }
 
     public function testProposalModuleIsWiredOutOfTheBoxForOperationsAdminAndMcp(): void
@@ -611,7 +636,7 @@ final class AppBootstrapTest extends TestCase
         $kernel = AppBootstrap::boot($config);
         $container = $kernel->container();
 
-        self::assertCount(12, $kernel->modules());
+        self::assertCount(14, $kernel->modules());
         self::assertSame('from-config', $container->get('acme.widgets.greeting'));
 
         // CLI command + site:install custom schema registered automatically
@@ -712,7 +737,7 @@ final class AppBootstrapTest extends TestCase
         $enabledConfig = AppConfig::fromEnvironment($this->tempDir, ['PHRAME_DSN' => 'memory://']);
         self::assertTrue($enabledConfig->discoverComposerModules);
         $enabledKernel = AppBootstrap::boot($enabledConfig);
-        self::assertCount(12, $enabledKernel->modules());
+        self::assertCount(14, $enabledKernel->modules());
         self::assertSame('hello', $enabledKernel->container()->get('acme.widgets.greeting'));
 
         // Disabled via PHRAME_DISCOVER_COMPOSER_MODULES=0
@@ -722,8 +747,98 @@ final class AppBootstrapTest extends TestCase
         ]);
         self::assertFalse($disabledConfig->discoverComposerModules);
         $disabledKernel = AppBootstrap::boot($disabledConfig);
-        self::assertCount(11, $disabledKernel->modules());
+        self::assertCount(13, $disabledKernel->modules());
         self::assertFalse($disabledKernel->container()->has('acme.widgets.greeting'));
+    }
+
+    public function testSiteTemplateAndAssetOverrideDirectoriesWireIntoThemeModule(): void
+    {
+        $siteTemplates = $this->tempDir . '/templates/site';
+        $siteAssets = $this->tempDir . '/assets/site';
+        mkdir($siteTemplates, 0o775, true);
+        mkdir($siteAssets, 0o775, true);
+
+        file_put_contents($siteTemplates . '/probe.html.twig', 'SITE_OVERRIDE_OK');
+        file_put_contents($siteAssets . '/site.css', '/* site override css */');
+
+        $siteThemeModule = new class implements ModuleInterface {
+            public function name(): string
+            {
+                return 'app.test_site_theme';
+            }
+
+            /** @return list<string> */
+            public function dependencies(): array
+            {
+                return [ThemeModule::NAME];
+            }
+
+            public function register(ContainerBuilderInterface $builder): void
+            {
+                $builder->singleton(
+                    'app.test_site_theme.theme',
+                    static fn(): SiteThemeInterface => new class implements SiteThemeInterface {
+                        public function id(): string
+                        {
+                            return 'starter';
+                        }
+
+                        public function label(): string
+                        {
+                            return 'Starter';
+                        }
+
+                        public function templatePaths(): array
+                        {
+                            return [];
+                        }
+
+                        public function assets(): array
+                        {
+                            return [];
+                        }
+
+                        public function stylesheets(): array
+                        {
+                            return ['/theme/assets/site.css'];
+                        }
+
+                        public function scripts(): array
+                        {
+                            return [];
+                        }
+
+                        public function variables(): array
+                        {
+                            return [];
+                        }
+                    },
+                    [SiteThemeInterface::SERVICE_TAG],
+                );
+            }
+
+            public function boot(\Psr\Container\ContainerInterface $container): void {}
+        };
+
+        $config = AppConfig::fromEnvironment($this->tempDir, [
+            'PHRAME_DSN' => 'memory://',
+            'PHRAME_DISCOVER_COMPOSER_MODULES' => '0',
+        ]);
+        self::assertSame($siteTemplates, $config->siteTemplatesDir);
+        self::assertSame($siteAssets, $config->siteAssetsDir);
+
+        $kernel = AppBootstrap::boot($config, [$siteThemeModule]);
+        $container = $kernel->container();
+
+        $siteRenderer = $container->get(TemplateRendererInterface::class);
+        self::assertInstanceOf(TemplateRendererInterface::class, $siteRenderer);
+        self::assertSame('SITE_OVERRIDE_OK', trim($siteRenderer->render('probe.html.twig')));
+
+        $httpKernel = $container->get(HttpKernel::class);
+        self::assertInstanceOf(HttpKernel::class, $httpKernel);
+        $assetResp = $httpKernel->handle(new ServerRequest('GET', '/theme/assets/site.css'));
+        self::assertSame(200, $assetResp->getStatusCode());
+        self::assertSame('/* site override css */', (string) $assetResp->getBody());
     }
 
     public function testSqliteHelpersMarkDsnAsSensitiveParameter(): void

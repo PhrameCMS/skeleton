@@ -10,7 +10,7 @@
 
 Runnable PHP 8.5 starter project template for **PhrameCMS** (`composer create-project phramecms/skeleton`).
 
-Requires the [`phramecms/cms`](https://github.com/PhrameCMS/cms) metapackage (bundling `core` and all 10 official modules) and provides thin, production-safe entrypoints to run a live PhrameCMS instance:
+Requires the [`phramecms/cms`](https://github.com/PhrameCMS/cms) metapackage (bundling `core` and all 12 official modules) and provides thin, production-safe entrypoints to run a live PhrameCMS instance:
 
 - `public/index.php` — PSR-7/PSR-15 HTTP SAPI entrypoint (Admin UI at `/admin`, Headless REST API, OpenAPI 3.1, Streamable HTTP MCP)
 - `bin/phrame` — Structured CLI binary (`site:install`, `schema:install`, `user:login`, `user:password`, `modules:list`, `op:list`, `op:describe`, `op:run`, `--json`)
@@ -396,6 +396,8 @@ Add `--json` to any command for structured JSON output, or `--actor-id=<admin-us
 | `PHRAME_ADMIN_SECURE_COOKIE` | `0` | Enforce the `Secure` attribute on `/admin` session cookies (`0` for local HTTP dev; set to `1` in HTTPS production) |
 | `PHRAME_ADMIN_TEMPLATES_DIR` | `<project-root>/templates/admin` *(when present)* | Optional project-level Admin Twig template override directory |
 | `PHRAME_ADMIN_ASSETS_DIR` | `<project-root>/assets/admin` *(when present)* | Optional project-level Admin static asset override directory |
+| `PHRAME_SITE_TEMPLATES_DIR` | `<project-root>/templates/site` *(when present)* | Optional project-level Public Site Twig template override directory |
+| `PHRAME_SITE_ASSETS_DIR` | `<project-root>/assets/site` *(when present)* | Optional project-level Public Site static asset override directory |
 | `PHRAME_MCP_TOKEN` | *(unset)* | Scoped AI Agent Token used by `bin/phrame-mcp` when `--token` is not passed |
 | `PHRAME_MCP_AUDIT_DEFAULT_LIMIT` | `100` | Default entry limit returned by MCP audit resources |
 | `PHRAME_HTTP_PORT` | `8080` | Host port bound by `nginx` in `docker-dev/compose.yaml` |

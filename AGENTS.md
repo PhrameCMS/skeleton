@@ -1,6 +1,6 @@
 # AGENTS.md — PhrameCMS Site & Custom Module Builder Playbook
 
-This project is built on **PhrameCMS** (`phramecms/cms`: `core` + 10 official modules: `database`, `config`, `routing`, `user`, `entity`, `proposal`, `api`, `mcp`, `cli`, `admin`) with thin application entrypoints:
+This project is built on **PhrameCMS** (`phramecms/cms`: `core` + 12 official modules: `database`, `config`, `routing`, `user`, `entity`, `theme`, `form`, `proposal`, `api`, `mcp`, `cli`, `admin`) with thin application entrypoints:
 
 - `public/index.php` — PSR-7/PSR-15 HTTP SAPI entrypoint (Admin UI at `/admin`, REST API at `/api/v1`, OpenAPI 3.1 at `/api/v1/openapi.json`, Streamable HTTP MCP at `/mcp`)
 - `bin/phrame` — CLI binary (`site:install`, `schema:install`, `modules:list`, `op:list`, `op:describe`, `op:run`, `--json`)
@@ -31,8 +31,8 @@ Always choose the simplest mechanism that fits the requirement:
 - You need custom **business operations** exposed uniformly across CLI, MCP, REST, and Change Proposals (`phrame.operation`).
 - You need **event/alter subscribers** reacting to entity saves/deletes/transitions, config changes, bundle JSON Schema compilation, or OpenAPI generation (`phrame.event_subscriber`).
 - You need custom **database tables** managed outside entity JSON payloads (`phrame.schema_installer`).
-- You need a new **structured field type** (`phrame.field_type`) and/or a custom **Admin UI form widget** (`phrame.admin_field_widget`).
-- You need custom **HTTP endpoints**, **PSR-15 middleware**, **Admin UI pages**, **Admin sidebar items**, **Admin themes/templates**, **CLI commands**, **config schemas**, or **MCP read-only resources**.
+- You need a new **structured field type** (`phrame.field_type`) and/or a custom **form widget** (`phrame.field_widget`).
+- You need custom **HTTP endpoints**, **PSR-15 middleware**, **public site themes/pages/forms** (`phrame.site_theme`, `HtmlResponderInterface`, `FormProcessor`), **Admin UI pages**, **Admin sidebar items**, **Admin themes/templates**, **CLI commands**, **config schemas**, or **MCP read-only resources**.
 
 ---
 
@@ -99,6 +99,8 @@ Official module names for `dependencies()`:
 - `RoutingModule::NAME` (`phrame.routing`)
 - `UserModule::NAME` (`phrame.user`)
 - `EntityModule::NAME` (`phrame.entity`)
+- `ThemeModule::NAME` (`phrame.theme`)
+- `FormModule::NAME` (`phrame.form`)
 - `ProposalModule::NAME` (`phrame.proposal`)
 - `ApiModule::NAME` (`phrame.api`)
 - `McpModule::NAME` (`phrame.mcp`)
@@ -133,11 +135,11 @@ Official module names for `dependencies()`:
 
 ---
 
-## 3. Complete 13-Service-Tag Cheat Sheet
+## 3. Complete Service-Tag Cheat Sheet
 
 Register services via `$builder->autowire(MyService::class, [<TAG_CONSTANT>])` or `$builder->singleton(..., [<TAG_CONSTANT>])` (use `$builder->tag($id, <TAG_CONSTANT>, priority: ...)` when explicit priority ordering is needed; higher priority runs first):
 
-| Tag String | Constant | Interface | Unlocks Across HTTP / Admin / CLI / MCP / Proposals |
+| Tag String | Constant | Interface | Unlocks Across HTTP / Site / Admin / CLI / MCP / Proposals |
 | :--- | :--- | :--- | :--- |
 | `phrame.operation` | `PhrameCms\Core\Operation\OperationRegistry::OPERATION_TAG` | `PhrameCms\Core\Contract\OperationInterface` | Unified business operation via `OperationBus` (JSON Schema validation, RBAC, audit log, idempotency, dry-run); auto-exposed in CLI (`op:list`, `op:describe`, `op:run`), MCP (`tools/list`, `tools/call`), and Change Proposals (`proposal.create` -> `proposal.approve` when `mutatesState: true` & `supportsDryRun: true`). |
 | `phrame.event_subscriber` | `PhrameCms\Core\Contract\EventSubscriberInterface::SERVICE_TAG` | `PhrameCms\Core\Contract\EventSubscriberInterface` | Subscribes (`EventSubscription`) to PSR-14 domain events & `AlterEvent` hooks: `ConfigChangedEvent`, `BundleSchemaAlterEvent`, `OpenApiAlterEvent`, `EntityPreSaveEvent`, `EntityPostSaveEvent`, `EntityPreDeleteEvent`, `EntityPostDeleteEvent`, `EntityTransitionedEvent`. |
@@ -148,10 +150,16 @@ Register services via `$builder->autowire(MyService::class, [<TAG_CONSTANT>])` o
 | `phrame.config_schema` | `PhrameCms\Config\Contract\ConfigSchemaProviderInterface::SERVICE_TAG` | `PhrameCms\Config\Contract\ConfigSchemaProviderInterface` | Prefix-scoped JSON Schema validation for config keys (e.g. `my_module.`) enforced on `config.set`, `config.import`, REST API, Admin UI, and MCP. |
 | `phrame.cli_command` | `PhrameCms\Cli\CliApplication::COMMAND_TAG` | `PhrameCms\Cli\Contract\CommandInterface` | First-class CLI command executed via `./bin/phrame <name>` with structured args/options and `--json` mode. |
 | `phrame.mcp_resource_provider` | `PhrameCms\Mcp\Contract\McpResourceProviderInterface::SERVICE_TAG` | `PhrameCms\Mcp\Contract\McpResourceProviderInterface` | Read-only `phrame://...` resources exposed to AI agents via MCP `resources/list` and `resources/read` (Stdio & HTTP). |
+| `phrame.site_theme` | `PhrameCms\Theme\Contract\SiteThemeInterface::SERVICE_TAG` | `PhrameCms\Theme\Contract\SiteThemeInterface` | Pluggable public site theme (template layers, allowlisted `/theme/assets/<key>` files, CSS/JS, variables) selectable via `site.settings` and `/admin/appearance`. |
+| `phrame.site_template_namespace` | `PhrameCms\Theme\Contract\SiteTemplateNamespaceProviderInterface::SERVICE_TAG` | `PhrameCms\Theme\Contract\SiteTemplateNamespaceProviderInterface` | Registers a module Twig namespace (`@my_module/...`) for the public site renderer (`HtmlResponderInterface`); project overrides in `templates/site/modules/<namespace>/` take precedence automatically. |
+| `phrame.site_asset_provider` | `PhrameCms\Theme\Contract\SiteAssetProviderInterface::SERVICE_TAG` | `PhrameCms\Theme\Contract\SiteAssetProviderInterface` | Registers module-owned static CSS/JS served at `/theme/assets/ext/{namespace}/{file}` and optionally enqueued into public site pages by path prefix. |
+| `phrame.template_filter_provider` | `PhrameCms\Theme\Contract\TemplateFilterProviderInterface::SERVICE_TAG` | `PhrameCms\Theme\Contract\TemplateFilterProviderInterface` | Registers scope-filtered Twig filters (`scopes: ['site']`, `['admin']`, or `[]` for all renderers) without importing `Twig\*` types. |
+| `phrame.field_widget` | `PhrameCms\Form\Contract\FieldFormWidgetInterface::SERVICE_TAG` | `PhrameCms\Form\Contract\FieldFormWidgetInterface` | Custom HTML form control (`inputType()`, optional Twig partial `template()`, `coerce()`, `formatForForm()`) shared across `phramecms/form` (public site forms) and `/admin/content/...` (supports scope filtering via `ContextAwareFieldFormWidgetInterface`). |
 | `phrame.admin_menu` | `PhrameCms\Admin\Contract\AdminMenuProviderInterface::SERVICE_TAG` | `PhrameCms\Admin\Contract\AdminMenuProviderInterface` | Adds permission-filtered `AdminMenuItem` links to the `/admin` sidebar navigation. |
+| `phrame.admin_dashboard_widget` | `PhrameCms\Admin\Contract\AdminDashboardWidgetInterface::SERVICE_TAG` | `PhrameCms\Admin\Contract\AdminDashboardWidgetInterface` | Adds permission-filtered cards/widgets to the `/admin` Dashboard. |
 | `phrame.admin_theme` | `PhrameCms\Admin\Contract\AdminThemeInterface::SERVICE_TAG` | `PhrameCms\Admin\Contract\AdminThemeInterface` | Pluggable Admin UI theme (template layers, allowlisted `/admin/assets/<key>` files, CSS/JS, variables) selectable in `/admin/appearance` or `config/sync/admin.settings.json`. |
 | `phrame.admin_template_namespace` | `PhrameCms\Admin\Contract\AdminTemplateNamespaceProviderInterface::SERVICE_TAG` | `PhrameCms\Admin\Contract\AdminTemplateNamespaceProviderInterface` | Registers a module Twig namespace (`@my_module/...`) usable in custom Admin pages (`AdminResponder::renderPage()`) and field widgets; project overrides in `templates/admin/modules/<namespace>/` take precedence automatically. |
-| `phrame.admin_field_widget` | `PhrameCms\Admin\Contract\FieldFormWidgetInterface::SERVICE_TAG` | `PhrameCms\Admin\Contract\FieldFormWidgetInterface` | Custom `/admin/content/...` HTML form control (`inputType()`, optional Twig partial `template()`, `coerce()`, `formatForForm()`) for built-in or custom field types. |
+| `phrame.admin_asset_provider` | `PhrameCms\Admin\Contract\AdminAssetProviderInterface::SERVICE_TAG` | `PhrameCms\Admin\Contract\AdminAssetProviderInterface` | Registers module- or widget-owned static CSS/JS served at `/admin/assets/ext/{namespace}/{file}` and optionally enqueued into `/admin` pages by path prefix. |
 
 ---
 
@@ -206,7 +214,7 @@ Register services via `$builder->autowire(MyService::class, [<TAG_CONSTANT>])` o
 - **PHP `^8.5`** with `declare(strict_types=1);` in every PHP file.
 - **PSR-4 namespaces**: `App\` -> `src/`, `Modules\` -> `modules/`, `App\Tests\` -> `tests/`.
 - **Secret hygiene**: Never commit `.env`, SQLite files (`var/*.sqlite`), real passwords, or API/agent tokens.
-- **No direct Twig leaks**: Keep Twig inside `phramecms/admin`'s `TwigTemplateRenderer` (use `TemplateRendererInterface`, `AdminResponder`, and `@namespace/...` templates; never depend on `Twig\Environment` in module contracts).
+- **No direct Twig leaks**: Keep Twig strictly encapsulated inside `phramecms/theme`'s `TwigTemplateRenderer` (use `PhrameCms\Theme\Contract\TemplateRendererInterface`, `HtmlResponderInterface`, `AdminResponderInterface`, `TemplateFilterProviderInterface`, and `@namespace/...` templates; never depend on `Twig\Environment` in module contracts).
 - **Mandatory verification before committing**:
   ```bash
   bash -n bin/dev && composer check

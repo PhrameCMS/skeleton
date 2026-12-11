@@ -7,7 +7,6 @@ namespace App\Tests\Fixtures\FixtureMod;
 use PhrameCms\Admin\AdminModule;
 use PhrameCms\Admin\Contract\AdminMenuProviderInterface;
 use PhrameCms\Admin\Contract\AdminTemplateNamespaceProviderInterface;
-use PhrameCms\Admin\Contract\FieldFormWidgetInterface;
 use PhrameCms\Config\ConfigModule;
 use PhrameCms\Config\Contract\ConfigSchemaProviderInterface;
 use PhrameCms\Core\Contract\ContainerBuilderInterface;
@@ -19,6 +18,8 @@ use PhrameCms\Database\Contract\SchemaInstallerInterface;
 use PhrameCms\Database\DatabaseModule;
 use PhrameCms\Entity\Contract\FieldTypeInterface;
 use PhrameCms\Entity\EntityModule;
+use PhrameCms\Form\Contract\FieldFormWidgetInterface;
+use PhrameCms\Form\FormModule;
 use PhrameCms\Mcp\Contract\McpResourceProviderInterface;
 use PhrameCms\Mcp\McpModule;
 use PhrameCms\Routing\Contract\RouteProviderInterface;
@@ -44,6 +45,7 @@ final readonly class FixtureModModule implements ModuleInterface
             ConfigModule::NAME,
             RoutingModule::NAME,
             EntityModule::NAME,
+            FormModule::NAME,
             McpModule::NAME,
             AdminModule::NAME,
         ];

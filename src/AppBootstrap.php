@@ -19,9 +19,11 @@ use PhrameCms\Core\Kernel;
 use PhrameCms\Database\Contract\ConnectionInterface;
 use PhrameCms\Database\DatabaseModule;
 use PhrameCms\Entity\EntityModule;
+use PhrameCms\Form\FormModule;
 use PhrameCms\Mcp\McpModule;
 use PhrameCms\Proposal\ProposalModule;
 use PhrameCms\Routing\RoutingModule;
+use PhrameCms\Theme\ThemeModule;
 use PhrameCms\User\UserModule;
 use Psr\Clock\ClockInterface;
 use Psr\Container\ContainerInterface;
@@ -34,7 +36,7 @@ use SensitiveParameter;
 final class AppBootstrap
 {
     /**
-     * Boots the PhrameCMS Kernel with all 10 official modules, AppModule,
+     * Boots the PhrameCMS Kernel with all 12 official modules, AppModule,
      * declaratively discovered modules (Composer `extra.phramecms.modules` and
      * `config/modules.php`), plus any explicit `$extraModules`.
      *
@@ -60,6 +62,12 @@ final class AppBootstrap
             new RoutingModule(debug: $config->debug),
             new UserModule(),
             new EntityModule(),
+            new ThemeModule(
+                siteTemplateOverridePaths: $config->siteTemplatesDir !== null ? [$config->siteTemplatesDir] : [],
+                siteAssetsOverrideDir: $config->siteAssetsDir,
+                debug: $config->debug,
+            ),
+            new FormModule(),
             new ProposalModule(),
             new ApiModule(),
             new McpModule(auditDefaultLimit: $config->mcpAuditDefaultLimit),
