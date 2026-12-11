@@ -26,6 +26,8 @@ final class AppConfigTest extends TestCase
         self::assertFalse($config->adminSecureCookie);
         self::assertNull($config->adminTemplatesDir);
         self::assertNull($config->adminAssetsDir);
+        self::assertNull($config->siteTemplatesDir);
+        self::assertNull($config->siteAssetsDir);
         self::assertTrue($config->discoverComposerModules);
         self::assertNull($config->baseUrl);
         self::assertSame(8080, $config->httpPort);
@@ -42,6 +44,8 @@ final class AppConfigTest extends TestCase
             'PHRAME_ADMIN_SECURE_COOKIE' => '1',
             'PHRAME_ADMIN_TEMPLATES_DIR' => '  /etc/phrame/templates/admin  ',
             'PHRAME_ADMIN_ASSETS_DIR' => '  /etc/phrame/assets/admin  ',
+            'PHRAME_SITE_TEMPLATES_DIR' => '  /etc/phrame/templates/site  ',
+            'PHRAME_SITE_ASSETS_DIR' => '  /etc/phrame/assets/site  ',
             'PHRAME_DISCOVER_COMPOSER_MODULES' => '0',
         ]);
 
@@ -53,6 +57,8 @@ final class AppConfigTest extends TestCase
         self::assertTrue($config->adminSecureCookie);
         self::assertSame('/etc/phrame/templates/admin', $config->adminTemplatesDir);
         self::assertSame('/etc/phrame/assets/admin', $config->adminAssetsDir);
+        self::assertSame('/etc/phrame/templates/site', $config->siteTemplatesDir);
+        self::assertSame('/etc/phrame/assets/site', $config->siteAssetsDir);
         self::assertFalse($config->discoverComposerModules);
 
         $withBaseUrl = AppConfig::fromEnvironment('/srv/phrame', [
@@ -80,6 +86,8 @@ final class AppConfigTest extends TestCase
             'PHRAME_ADMIN_SECURE_COOKIE' => '',
             'PHRAME_ADMIN_TEMPLATES_DIR' => '   ',
             'PHRAME_ADMIN_ASSETS_DIR' => '',
+            'PHRAME_SITE_TEMPLATES_DIR' => '   ',
+            'PHRAME_SITE_ASSETS_DIR' => '',
             'PHRAME_DISCOVER_COMPOSER_MODULES' => '   ',
             'PHRAME_BASE_URL' => '   ',
             'PHRAME_HTTP_PORT' => '',
@@ -92,6 +100,8 @@ final class AppConfigTest extends TestCase
         self::assertFalse($config->adminSecureCookie);
         self::assertNull($config->adminTemplatesDir);
         self::assertNull($config->adminAssetsDir);
+        self::assertNull($config->siteTemplatesDir);
+        self::assertNull($config->siteAssetsDir);
         self::assertTrue($config->discoverComposerModules);
         self::assertNull($config->baseUrl);
         self::assertSame(8080, $config->httpPort);
@@ -124,6 +134,43 @@ final class AppConfigTest extends TestCase
             ]);
             self::assertSame('/custom/admin-templates', $explicitOverride->adminTemplatesDir);
             self::assertSame('/custom/admin-assets', $explicitOverride->adminAssetsDir);
+        } finally {
+            rmdir($templatesDir);
+            rmdir($tempRoot . '/templates');
+            rmdir($assetsDir);
+            rmdir($tempRoot . '/assets');
+            rmdir($tempRoot);
+        }
+    }
+
+    public function testAutoDetectsExistingSiteOverrideDirectories(): void
+    {
+        $tempRoot = sys_get_temp_dir() . '/phrame-config-site-theme-' . bin2hex(random_bytes(8));
+        $templatesDir = $tempRoot . '/templates/site';
+        $assetsDir = $tempRoot . '/assets/site';
+        mkdir($templatesDir, 0o775, true);
+        mkdir($assetsDir, 0o775, true);
+
+        try {
+            $detected = AppConfig::fromEnvironment($tempRoot);
+            self::assertSame($templatesDir, $detected->siteTemplatesDir);
+            self::assertSame($assetsDir, $detected->siteAssetsDir);
+            self::assertNull($detected->adminTemplatesDir);
+            self::assertNull($detected->adminAssetsDir);
+
+            $blankFallback = AppConfig::fromEnvironment($tempRoot, [
+                'PHRAME_SITE_TEMPLATES_DIR' => '   ',
+                'PHRAME_SITE_ASSETS_DIR' => '',
+            ]);
+            self::assertSame($templatesDir, $blankFallback->siteTemplatesDir);
+            self::assertSame($assetsDir, $blankFallback->siteAssetsDir);
+
+            $explicitOverride = AppConfig::fromEnvironment($tempRoot, [
+                'PHRAME_SITE_TEMPLATES_DIR' => '/custom/site-templates',
+                'PHRAME_SITE_ASSETS_DIR' => '/custom/site-assets',
+            ]);
+            self::assertSame('/custom/site-templates', $explicitOverride->siteTemplatesDir);
+            self::assertSame('/custom/site-assets', $explicitOverride->siteAssetsDir);
         } finally {
             rmdir($templatesDir);
             rmdir($tempRoot . '/templates');
@@ -203,6 +250,8 @@ final class AppConfigTest extends TestCase
         self::assertFalse($config->adminSecureCookie);
         self::assertNull($config->adminTemplatesDir);
         self::assertNull($config->adminAssetsDir);
+        self::assertNull($config->siteTemplatesDir);
+        self::assertNull($config->siteAssetsDir);
         self::assertTrue($config->discoverComposerModules);
         self::assertNull($config->baseUrl);
         self::assertSame(8080, $config->httpPort);
@@ -217,10 +266,14 @@ final class AppConfigTest extends TestCase
             configSyncDir: '/srv/phrame/config/sync',
             adminTemplatesDir: '/srv/phrame/templates/admin',
             adminAssetsDir: '/srv/phrame/assets/admin',
+            siteTemplatesDir: '/srv/phrame/templates/site',
+            siteAssetsDir: '/srv/phrame/assets/site',
         );
 
         self::assertSame('/srv/phrame/templates/admin', $config->adminTemplatesDir);
         self::assertSame('/srv/phrame/assets/admin', $config->adminAssetsDir);
+        self::assertSame('/srv/phrame/templates/site', $config->siteTemplatesDir);
+        self::assertSame('/srv/phrame/assets/site', $config->siteAssetsDir);
     }
 
     public function testRejectsEmptyProjectRoot(): void
@@ -275,6 +328,18 @@ final class AppConfigTest extends TestCase
     {
         $this->expectException(InvalidArgumentException::class);
         new AppConfig('/srv/phrame', 'memory://', '/srv/phrame/config/sync', adminAssetsDir: '   ');
+    }
+
+    public function testConstructorRejectsEmptySiteTemplatesDir(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        new AppConfig('/srv/phrame', 'memory://', '/srv/phrame/config/sync', siteTemplatesDir: '   ');
+    }
+
+    public function testConstructorRejectsEmptySiteAssetsDir(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        new AppConfig('/srv/phrame', 'memory://', '/srv/phrame/config/sync', siteAssetsDir: '   ');
     }
 
     public function testRootSlashNormalization(): void

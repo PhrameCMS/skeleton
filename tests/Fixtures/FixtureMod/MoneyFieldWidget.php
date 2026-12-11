@@ -4,12 +4,12 @@ declare(strict_types=1);
 
 namespace App\Tests\Fixtures\FixtureMod;
 
-use PhrameCms\Admin\Contract\FieldFormWidgetInterface;
-use PhrameCms\Admin\Form\FieldCoercionResult;
-use PhrameCms\Admin\Form\FormFieldDescriptor;
 use PhrameCms\Core\Schema\ValidationError;
 use PhrameCms\Entity\Schema\FieldInstanceDefinition;
 use PhrameCms\Entity\Schema\FieldStorageDefinition;
+use PhrameCms\Form\Contract\FieldFormWidgetInterface;
+use PhrameCms\Form\FieldCoercionResult;
+use PhrameCms\Form\FormFieldDescriptor;
 
 final readonly class MoneyFieldWidget implements FieldFormWidgetInterface
 {
@@ -20,8 +20,10 @@ final readonly class MoneyFieldWidget implements FieldFormWidgetInterface
         return $fieldType === MoneyFieldType::TYPE;
     }
 
-    public function inputType(FieldStorageDefinition $storage, FieldInstanceDefinition $instance): string
-    {
+    public function inputType(
+        ?FieldStorageDefinition $storage = null,
+        ?FieldInstanceDefinition $instance = null,
+    ): string {
         return 'text';
     }
 

@@ -34,6 +34,8 @@ final class EndToEndSmokeTest extends TestCase
         'phrame.routing',
         'phrame.user',
         'phrame.entity',
+        'phrame.theme',
+        'phrame.form',
         'phrame.proposal',
         'phrame.api',
         'phrame.mcp',

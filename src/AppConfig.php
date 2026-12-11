@@ -30,6 +30,8 @@ final readonly class AppConfig
         public bool $discoverComposerModules = true,
         ?string $baseUrl = null,
         public int $httpPort = self::DEFAULT_HTTP_PORT,
+        public ?string $siteTemplatesDir = null,
+        public ?string $siteAssetsDir = null,
     ) {
         if (trim($this->projectRoot) === '') {
             throw new InvalidArgumentException('Project root path cannot be empty.');
@@ -56,6 +58,14 @@ final readonly class AppConfig
 
         if ($this->adminAssetsDir !== null && trim($this->adminAssetsDir) === '') {
             throw new InvalidArgumentException('Admin assets override directory cannot be empty.');
+        }
+
+        if ($this->siteTemplatesDir !== null && trim($this->siteTemplatesDir) === '') {
+            throw new InvalidArgumentException('Site templates override directory cannot be empty.');
+        }
+
+        if ($this->siteAssetsDir !== null && trim($this->siteAssetsDir) === '') {
+            throw new InvalidArgumentException('Site assets override directory cannot be empty.');
         }
 
         if ($this->httpPort < 1 || $this->httpPort > 65535) {
@@ -103,6 +113,14 @@ final readonly class AppConfig
             $env['PHRAME_ADMIN_ASSETS_DIR'] ?? null,
             $pathPrefix . '/assets/admin',
         );
+        $siteTemplatesDir = self::resolveOptionalDirectory(
+            $env['PHRAME_SITE_TEMPLATES_DIR'] ?? null,
+            $pathPrefix . '/templates/site',
+        );
+        $siteAssetsDir = self::resolveOptionalDirectory(
+            $env['PHRAME_SITE_ASSETS_DIR'] ?? null,
+            $pathPrefix . '/assets/site',
+        );
 
         $mcpAuditDefaultLimit = self::DEFAULT_MCP_AUDIT_LIMIT;
         if (isset($env['PHRAME_MCP_AUDIT_DEFAULT_LIMIT']) && trim($env['PHRAME_MCP_AUDIT_DEFAULT_LIMIT']) !== '') {
@@ -147,6 +165,8 @@ final readonly class AppConfig
             discoverComposerModules: $discoverComposerModules,
             baseUrl: $baseUrl,
             httpPort: $httpPort,
+            siteTemplatesDir: $siteTemplatesDir,
+            siteAssetsDir: $siteAssetsDir,
         );
     }
 
