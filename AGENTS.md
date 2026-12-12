@@ -3,10 +3,10 @@
 This project is built on **PhrameCMS** (`phramecms/cms`: `core` + 12 official modules: `database`, `config`, `routing`, `user`, `entity`, `theme`, `form`, `proposal`, `api`, `mcp`, `cli`, `admin`) with thin application entrypoints:
 
 - `public/index.php` — PSR-7/PSR-15 HTTP SAPI entrypoint (Admin UI at `/admin`, REST API at `/api/v1`, OpenAPI 3.1 at `/api/v1/openapi.json`, Streamable HTTP MCP at `/mcp`)
-- `bin/phrame` — CLI binary (`site:install`, `schema:install`, `modules:list`, `op:list`, `op:describe`, `op:run`, `--json`)
+- `bin/phrame` — CLI binary (`site:install`, `schema:install`, `user:login`, `user:password`, `modules:list`, `op:list`, `op:describe`, `op:run`, `--json`)
 - `bin/phrame-mcp` — Deny-by-default authenticated Stdio MCP server (`TokenAuthenticatorInterface` -> `StdioTransport`)
 - `src/AppBootstrap.php` — Environment-driven `Kernel` factory (do not hard-code secrets, superglobals, or custom modules here)
-- `src/AppModule.php` — Built-in project module (`phrame.app`) registering `site:install` and `schema:install`
+- `src/AppModule.php` — Built-in project module (`phrame.app`) registering `site:install`, `schema:install`, `user:login`, `user:password`, and the starter `GET /` `WelcomeRouteProvider`
 - `modules/` — Dedicated root directory for site-specific custom PHP modules (PSR-4 namespace `Modules\<Feature>\`; official `phramecms/*` and community contrib modules remain in `vendor/`)
 - `config/modules.php.example` — Skeleton-tracked starter template copied idempotently to `config/modules.php` by `./bin/phrame site:install` when missing (never overwritten; commit your site's `config/modules.php` in your own project repo so upstream skeleton updates stay conflict-free)
 - `config/sync/` — Git-tracked canonical JSON configuration sync directory
@@ -22,7 +22,7 @@ Always choose the simplest mechanism that fits the requirement:
 - You are defining or evolving **content models** (entity types, bundles, fields, validation constraints, cardinality, label templates):
   - `entity_type.create` — create or update an entity type (e.g. `content`, `catalog`)
   - `bundle.create` — create or update a bundle (e.g. `article`, `product`) with default workflow state and `label_template`
-  - `field_storage.create` — define reusable field storage using built-in field types (`string`, `text`, `integer`, `float`, `boolean`, `datetime`, `json`, `slug`, `entity_reference`)
+  - `field_storage.create` — define reusable field storage using built-in field types (`string`, `text`, `integer`, `float`, `boolean`, `datetime`, `json`, `slug`, `url`, `email`, `color`, `entity_reference`)
   - `field_instance.attach` — attach a field to a bundle with label, description, `required`, `default_value`, `constraints`, and `api_visible`
 - You are managing **content, workflow transitions, roles, users, agent tokens, or Admin appearance** (`entity.*`, `config.*`, `role.*`, `user.*`, `agent_token.*`, `proposal.*`).
 - Run schema/config changes through CLI (`./bin/phrame op:run ...`), MCP (`tools/call`), or `/admin/schema`, then export to Git via `./bin/phrame op:run config.export --scopes=config.export`.
