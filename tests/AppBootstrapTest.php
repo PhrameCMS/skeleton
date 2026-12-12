@@ -611,6 +611,68 @@ final class AppBootstrapTest extends TestCase
         self::assertDirectoryDoesNotExist($this->tempDir . '/var');
     }
 
+    public function testRelativeSqliteDsnAndDirectoriesResolveAgainstProjectRootRegardlessOfCwd(): void
+    {
+        $publicDir = $this->tempDir . '/public';
+        mkdir($publicDir, 0o775, true);
+
+        $previousCwd = getcwd();
+        self::assertIsString($previousCwd);
+        self::assertTrue(chdir($publicDir));
+
+        try {
+            $config = AppConfig::fromEnvironment($this->tempDir, [
+                'PHRAME_DSN' => 'sqlite:var/phrame.sqlite',
+                'PHRAME_CONFIG_SYNC_DIR' => 'config/sync',
+                'PHRAME_ADMIN_TEMPLATES_DIR' => 'templates/admin',
+                'PHRAME_ADMIN_ASSETS_DIR' => 'assets/admin',
+                'PHRAME_SITE_TEMPLATES_DIR' => 'templates/site',
+                'PHRAME_SITE_ASSETS_DIR' => 'assets/site',
+            ]);
+
+            $expectedDbPath = $this->tempDir . '/var/phrame.sqlite';
+            self::assertSame('sqlite:' . $expectedDbPath, $config->dsn);
+            self::assertSame($this->tempDir . '/config/sync', $config->configSyncDir);
+            self::assertSame($this->tempDir . '/templates/admin', $config->adminTemplatesDir);
+            self::assertSame($this->tempDir . '/assets/admin', $config->adminAssetsDir);
+            self::assertSame($this->tempDir . '/templates/site', $config->siteTemplatesDir);
+            self::assertSame($this->tempDir . '/assets/site', $config->siteAssetsDir);
+
+            if (!extension_loaded('pdo_sqlite')) {
+                self::markTestSkipped('ext-pdo_sqlite is not loaded in this PHP environment.');
+            }
+
+            $kernel = AppBootstrap::boot($config);
+
+            self::assertTrue($kernel->isBooted());
+            self::assertFileExists($expectedDbPath);
+            self::assertFileDoesNotExist($publicDir . '/var/phrame.sqlite');
+            self::assertDirectoryDoesNotExist($publicDir . '/var');
+        } finally {
+            chdir($previousCwd);
+        }
+    }
+
+    public function testDecodesPercentEncodedSqlitePathWhenCreatingParentDirectory(): void
+    {
+        if (!extension_loaded('pdo_sqlite')) {
+            self::markTestSkipped('ext-pdo_sqlite is not loaded in this PHP environment.');
+        }
+
+        $config = AppConfig::fromEnvironment($this->tempDir, [
+            'PHRAME_DSN' => 'sqlite:var/my%20dir/phrame.sqlite',
+        ]);
+
+        self::assertSame('sqlite:' . $this->tempDir . '/var/my%20dir/phrame.sqlite', $config->dsn);
+
+        $kernel = AppBootstrap::boot($config);
+
+        self::assertTrue($kernel->isBooted());
+        self::assertDirectoryExists($this->tempDir . '/var/my dir');
+        self::assertFileExists($this->tempDir . '/var/my dir/phrame.sqlite');
+        self::assertDirectoryDoesNotExist($this->tempDir . '/var/my%20dir');
+    }
+
     public function testAppModuleMetadataAndDependencies(): void
     {
         $module = new AppModule();

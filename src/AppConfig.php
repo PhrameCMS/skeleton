@@ -97,10 +97,14 @@ final readonly class AppConfig
         $pathPrefix = $normalizedRoot === '/' ? '' : $normalizedRoot;
 
         $rawDsn = isset($env['PHRAME_DSN']) ? trim($env['PHRAME_DSN']) : '';
-        $dsn = $rawDsn !== '' ? $rawDsn : 'sqlite:' . $pathPrefix . '/var/phrame.sqlite';
+        $dsn = $rawDsn !== ''
+            ? SqliteDsn::resolveRelativePath($rawDsn, $normalizedRoot)
+            : 'sqlite:' . $pathPrefix . '/var/phrame.sqlite';
 
         $rawSyncDir = isset($env['PHRAME_CONFIG_SYNC_DIR']) ? trim($env['PHRAME_CONFIG_SYNC_DIR']) : '';
-        $configSyncDir = $rawSyncDir !== '' ? $rawSyncDir : $pathPrefix . '/config/sync';
+        $configSyncDir = $rawSyncDir !== ''
+            ? self::resolveDirectoryPath($rawSyncDir, $normalizedRoot)
+            : $pathPrefix . '/config/sync';
 
         $debug = self::parseBool($env['PHRAME_DEBUG'] ?? null);
         $adminSecureCookie = self::parseBool($env['PHRAME_ADMIN_SECURE_COOKIE'] ?? null);
@@ -108,18 +112,22 @@ final readonly class AppConfig
         $adminTemplatesDir = self::resolveOptionalDirectory(
             $env['PHRAME_ADMIN_TEMPLATES_DIR'] ?? null,
             $pathPrefix . '/templates/admin',
+            $normalizedRoot,
         );
         $adminAssetsDir = self::resolveOptionalDirectory(
             $env['PHRAME_ADMIN_ASSETS_DIR'] ?? null,
             $pathPrefix . '/assets/admin',
+            $normalizedRoot,
         );
         $siteTemplatesDir = self::resolveOptionalDirectory(
             $env['PHRAME_SITE_TEMPLATES_DIR'] ?? null,
             $pathPrefix . '/templates/site',
+            $normalizedRoot,
         );
         $siteAssetsDir = self::resolveOptionalDirectory(
             $env['PHRAME_SITE_ASSETS_DIR'] ?? null,
             $pathPrefix . '/assets/site',
+            $normalizedRoot,
         );
 
         $mcpAuditDefaultLimit = self::DEFAULT_MCP_AUDIT_LIMIT;
@@ -212,16 +220,28 @@ final readonly class AppConfig
         return rtrim($trimmed, '/');
     }
 
-    private static function resolveOptionalDirectory(?string $envValue, string $defaultDirectory): ?string
-    {
+    private static function resolveOptionalDirectory(
+        ?string $envValue,
+        string $defaultDirectory,
+        string $normalizedRoot,
+    ): ?string {
         if ($envValue !== null) {
             $trimmed = trim($envValue);
             if ($trimmed !== '') {
-                return $trimmed;
+                return self::resolveDirectoryPath($trimmed, $normalizedRoot);
             }
         }
 
         return is_dir($defaultDirectory) ? $defaultDirectory : null;
+    }
+
+    private static function resolveDirectoryPath(string $path, string $normalizedRoot): string
+    {
+        if (SqliteDsn::isAbsolutePath($path)) {
+            return $path;
+        }
+
+        return SqliteDsn::joinRelativePath($normalizedRoot, $path);
     }
 
     private static function normalizeRoot(string $projectRoot): string

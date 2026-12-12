@@ -111,27 +111,7 @@ final class AppBootstrap
 
     private static function extractSqliteFilePath(#[SensitiveParameter] string $dsn): ?string
     {
-        if (preg_match('/^(?:pdo[-_])?sqlite3?:(.*)$/i', trim($dsn), $matches) !== 1) {
-            return null;
-        }
-
-        $rawPath = $matches[1];
-        $queryPos = strpos($rawPath, '?');
-        if ($queryPos !== false) {
-            $rawPath = substr($rawPath, 0, $queryPos);
-        }
-
-        if (str_starts_with($rawPath, '///')) {
-            $rawPath = substr($rawPath, 3);
-        } elseif (str_starts_with($rawPath, '//localhost/')) {
-            $rawPath = substr($rawPath, 12);
-        }
-
-        if ($rawPath === '' || $rawPath === ':memory:') {
-            return null;
-        }
-
-        return $rawPath;
+        return SqliteDsn::extractFilePath($dsn);
     }
 
     private static function resolveConnection(ContainerInterface $container): ConnectionInterface
