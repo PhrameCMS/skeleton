@@ -7,41 +7,56 @@ use App\AppBootstrap;
 use App\AppConfig;
 use App\EnvLoader;
 use App\Mcp\StdioRunner;
+use PhrameCms\Cli\ExitCode;
 use PhrameCms\Mcp\Contract\McpServerInterface;
 use PhrameCms\User\Contract\TokenAuthenticatorInterface;
+
+ini_set('display_errors', 'stderr');
 
 require dirname(__DIR__) . '/vendor/autoload.php';
 
 $exitCode = (static function (): int {
-    $projectRoot = dirname(__DIR__);
-    $env = EnvLoader::load($projectRoot . '/.env');
-    EnvLoader::populate($env);
-    $config = AppConfig::fromEnvironment($projectRoot, $env);
-    $kernel = AppBootstrap::boot($config);
-    $container = $kernel->container();
+    try {
+        $projectRoot = dirname(__DIR__);
+        $env = EnvLoader::load($projectRoot . '/.env');
+        EnvLoader::populate($env);
+        $config = AppConfig::fromEnvironment($projectRoot, $env);
+        $kernel = AppBootstrap::boot($config);
+        $container = $kernel->container();
 
-    $authenticator = $container->get(TokenAuthenticatorInterface::class);
-    $server = $container->get(McpServerInterface::class);
+        $authenticator = $container->get(TokenAuthenticatorInterface::class);
+        $server = $container->get(McpServerInterface::class);
 
-    if (!$authenticator instanceof TokenAuthenticatorInterface || !$server instanceof McpServerInterface) {
-        throw new RuntimeException('MCP stdio entrypoint could not resolve TokenAuthenticatorInterface or McpServerInterface.');
-    }
+        if (!$authenticator instanceof TokenAuthenticatorInterface || !$server instanceof McpServerInterface) {
+            throw new RuntimeException('MCP stdio entrypoint could not resolve TokenAuthenticatorInterface or McpServerInterface.');
+        }
 
-    $rawArgv = $_SERVER['argv'] ?? ['bin/phrame-mcp'];
-    $argv = [];
-    if (is_array($rawArgv)) {
-        foreach ($rawArgv as $arg) {
-            if (is_string($arg)) {
-                $argv[] = $arg;
+        $rawArgv = $_SERVER['argv'] ?? ['bin/phrame-mcp'];
+        $argv = [];
+        if (is_array($rawArgv)) {
+            foreach ($rawArgv as $arg) {
+                if (is_string($arg)) {
+                    $argv[] = $arg;
+                }
             }
         }
-    }
 
-    if ($argv === []) {
-        $argv = ['bin/phrame-mcp'];
-    }
+        if ($argv === []) {
+            $argv = ['bin/phrame-mcp'];
+        }
 
-    return (new StdioRunner($authenticator, $server))->run($argv, $env)->value;
+        return (new StdioRunner($authenticator, $server))->run($argv, $env)->value;
+    } catch (Throwable $e) {
+        $message = $e->getMessage() !== '' ? $e->getMessage() : $e::class;
+        $stderr = fopen('php://stderr', 'wb');
+        if ($stderr !== false) {
+            fwrite($stderr, sprintf("[phrame-mcp] %s\n", $message));
+            fflush($stderr);
+            fclose($stderr);
+        }
+
+        return ExitCode::RuntimeError->value;
+    }
 })();
 
 exit($exitCode);
