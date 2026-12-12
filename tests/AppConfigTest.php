@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Tests;
 
 use App\AppConfig;
+use App\SqliteDsn;
 use InvalidArgumentException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -532,5 +533,245 @@ final class AppConfigTest extends TestCase
     {
         $this->expectException(InvalidArgumentException::class);
         new AppConfig('/srv/phrame', 'memory://', '/srv/phrame/config/sync', httpPort: $port);
+    }
+
+    /**
+     * @return iterable<string, array{string, string, string}>
+     */
+    public static function sqliteDsnResolutionProvider(): iterable
+    {
+        yield 'relative sqlite:' => [
+            '/srv/phrame',
+            'sqlite:var/phrame.sqlite',
+            'sqlite:/srv/phrame/var/phrame.sqlite',
+        ];
+        yield 'relative sqlite: with leading dot-slash' => [
+            '/srv/phrame',
+            'sqlite:./var/phrame.sqlite',
+            'sqlite:/srv/phrame/var/phrame.sqlite',
+        ];
+        yield 'relative sqlite: with repeated dot-slash' => [
+            '/srv/phrame',
+            'sqlite:././var/phrame.sqlite',
+            'sqlite:/srv/phrame/var/phrame.sqlite',
+        ];
+        yield 'relative sqlite: dot' => [
+            '/srv/phrame',
+            'sqlite:.',
+            'sqlite:/srv/phrame',
+        ];
+        yield 'relative sqlite: dot-slash only' => [
+            '/srv/phrame',
+            'sqlite:./',
+            'sqlite:/srv/phrame',
+        ];
+        yield 'relative sqlite:///' => [
+            '/srv/phrame',
+            'sqlite:///var/phrame.sqlite',
+            'sqlite:////srv/phrame/var/phrame.sqlite',
+        ];
+        yield 'relative sqlite://localhost/' => [
+            '/srv/phrame',
+            'sqlite://localhost/var/phrame.sqlite',
+            'sqlite://localhost//srv/phrame/var/phrame.sqlite',
+        ];
+        yield 'relative sqlite://LOCALHOST/ preserves authority casing' => [
+            '/srv/phrame',
+            'sqlite://LOCALHOST/var/phrame.sqlite',
+            'sqlite://LOCALHOST//srv/phrame/var/phrame.sqlite',
+        ];
+        yield 'relative sqlite3: with query string' => [
+            '/srv/phrame',
+            'sqlite3:var/phrame.sqlite?mode=ro',
+            'sqlite3:/srv/phrame/var/phrame.sqlite?mode=ro',
+        ];
+        yield 'relative pdo-sqlite: with query string' => [
+            '/srv/phrame',
+            'pdo-sqlite:///var/phrame.sqlite?mode=ro&cache=shared',
+            'pdo-sqlite:////srv/phrame/var/phrame.sqlite?mode=ro&cache=shared',
+        ];
+        yield 'relative pdo_sqlite:' => [
+            '/srv/phrame',
+            'pdo_sqlite:var/phrame.sqlite',
+            'pdo_sqlite:/srv/phrame/var/phrame.sqlite',
+        ];
+        yield 'relative uppercase SQLITE:' => [
+            '/srv/phrame',
+            'SQLITE:var/phrame.sqlite',
+            'SQLITE:/srv/phrame/var/phrame.sqlite',
+        ];
+        yield 'relative percent-encoded sqlite with query' => [
+            '/srv/phrame',
+            'sqlite:var/my%20dir/phrame.sqlite?mode=ro',
+            'sqlite:/srv/phrame/var/my%20dir/phrame.sqlite?mode=ro',
+        ];
+        yield 'relative sqlite with root slash projectRoot' => [
+            '/',
+            'sqlite:var/phrame.sqlite',
+            'sqlite:/var/phrame.sqlite',
+        ];
+        yield 'absolute sqlite:/ unchanged' => [
+            '/srv/phrame',
+            'sqlite:/abs/var/phrame.sqlite',
+            'sqlite:/abs/var/phrame.sqlite',
+        ];
+        yield 'absolute sqlite://// unchanged' => [
+            '/srv/phrame',
+            'sqlite:////abs/var/phrame.sqlite?mode=ro',
+            'sqlite:////abs/var/phrame.sqlite?mode=ro',
+        ];
+        yield 'absolute sqlite://localhost// unchanged' => [
+            '/srv/phrame',
+            'sqlite://localhost//abs/var/phrame.sqlite',
+            'sqlite://localhost//abs/var/phrame.sqlite',
+        ];
+        yield 'absolute percent-encoded leading slash unchanged' => [
+            '/srv/phrame',
+            'sqlite:%2Fabs%2Fphrame.sqlite',
+            'sqlite:%2Fabs%2Fphrame.sqlite',
+        ];
+        yield 'absolute windows drive backslash unchanged' => [
+            '/srv/phrame',
+            'sqlite:C:\data\phrame.sqlite',
+            'sqlite:C:\data\phrame.sqlite',
+        ];
+        yield 'absolute windows drive slash unchanged' => [
+            '/srv/phrame',
+            'sqlite:C:/data/phrame.sqlite',
+            'sqlite:C:/data/phrame.sqlite',
+        ];
+        yield 'absolute unc path unchanged' => [
+            '/srv/phrame',
+            'sqlite:\\\\server\\share\\phrame.sqlite',
+            'sqlite:\\\\server\\share\\phrame.sqlite',
+        ];
+        yield 'in-memory sqlite::memory: unchanged' => [
+            '/srv/phrame',
+            'sqlite::memory:',
+            'sqlite::memory:',
+        ];
+        yield 'in-memory sqlite:///:memory: unchanged' => [
+            '/srv/phrame',
+            'sqlite:///:memory:?cache=shared',
+            'sqlite:///:memory:?cache=shared',
+        ];
+        yield 'in-memory sqlite://localhost/:memory: unchanged' => [
+            '/srv/phrame',
+            'sqlite://localhost/:memory:',
+            'sqlite://localhost/:memory:',
+        ];
+        yield 'empty sqlite path unchanged' => [
+            '/srv/phrame',
+            'sqlite:',
+            'sqlite:',
+        ];
+        yield 'non-sqlite memory:// unchanged' => [
+            '/srv/phrame',
+            'memory://',
+            'memory://',
+        ];
+        yield 'non-sqlite pgsql:// unchanged' => [
+            '/srv/phrame',
+            'pgsql://user:pass@localhost:5432/phrame',
+            'pgsql://user:pass@localhost:5432/phrame',
+        ];
+        yield 'non-sqlite mysql:// unchanged' => [
+            '/srv/phrame',
+            'mysql://user:pass@127.0.0.1:3306/phrame',
+            'mysql://user:pass@127.0.0.1:3306/phrame',
+        ];
+    }
+
+    #[DataProvider('sqliteDsnResolutionProvider')]
+    public function testFromEnvironmentResolvesRelativeSqliteDsnsAndPreservesOthers(
+        string $projectRoot,
+        string $rawDsn,
+        string $expectedDsn,
+    ): void {
+        $config = AppConfig::fromEnvironment($projectRoot, ['PHRAME_DSN' => $rawDsn]);
+
+        self::assertSame($expectedDsn, $config->dsn);
+    }
+
+    public function testFromEnvironmentResolvesRelativeDirectoryEnvVarsAgainstProjectRoot(): void
+    {
+        $config = AppConfig::fromEnvironment('/srv/phrame/', [
+            'PHRAME_DSN' => 'memory://',
+            'PHRAME_CONFIG_SYNC_DIR' => 'config/custom-sync',
+            'PHRAME_ADMIN_TEMPLATES_DIR' => './themes/admin/templates',
+            'PHRAME_ADMIN_ASSETS_DIR' => 'themes/admin/assets',
+            'PHRAME_SITE_TEMPLATES_DIR' => './themes/site/templates',
+            'PHRAME_SITE_ASSETS_DIR' => '../shared/site-assets',
+        ]);
+
+        self::assertSame('/srv/phrame/config/custom-sync', $config->configSyncDir);
+        self::assertSame('/srv/phrame/themes/admin/templates', $config->adminTemplatesDir);
+        self::assertSame('/srv/phrame/themes/admin/assets', $config->adminAssetsDir);
+        self::assertSame('/srv/phrame/themes/site/templates', $config->siteTemplatesDir);
+        self::assertSame('/srv/phrame/../shared/site-assets', $config->siteAssetsDir);
+
+        $rootConfig = AppConfig::fromEnvironment('/', [
+            'PHRAME_DSN' => 'memory://',
+            'PHRAME_CONFIG_SYNC_DIR' => 'config/custom-sync',
+            'PHRAME_ADMIN_TEMPLATES_DIR' => '.',
+        ]);
+        self::assertSame('/config/custom-sync', $rootConfig->configSyncDir);
+        self::assertSame('/', $rootConfig->adminTemplatesDir);
+    }
+
+    /**
+     * @return iterable<string, array{string, ?string}>
+     */
+    public static function sqliteExtractFilePathProvider(): iterable
+    {
+        yield 'simple absolute' => ['sqlite:/srv/phrame/var/phrame.sqlite', '/srv/phrame/var/phrame.sqlite'];
+        yield 'simple relative' => ['sqlite:var/phrame.sqlite', 'var/phrame.sqlite'];
+        yield 'triple slash relative' => ['sqlite:///var/phrame.sqlite', 'var/phrame.sqlite'];
+        yield 'quadruple slash absolute' => ['sqlite:////srv/phrame/var/phrame.sqlite', '/srv/phrame/var/phrame.sqlite'];
+        yield 'localhost relative' => ['sqlite://localhost/var/phrame.sqlite', 'var/phrame.sqlite'];
+        yield 'localhost absolute with query' => ['sqlite://localhost//srv/phrame/var/phrame.sqlite?mode=ro', '/srv/phrame/var/phrame.sqlite'];
+        yield 'percent-encoded directory and filename' => ['sqlite:/srv/my%20app/var/my%20db.sqlite?mode=ro', '/srv/my app/var/my db.sqlite'];
+        yield 'sqlite3 scheme' => ['sqlite3:/srv/var/phrame.sqlite', '/srv/var/phrame.sqlite'];
+        yield 'pdo-sqlite scheme' => ['pdo-sqlite:///var/my%20dir/phrame.sqlite', 'var/my dir/phrame.sqlite'];
+        yield 'pdo_sqlite scheme' => ['pdo_sqlite:/srv/var/phrame.sqlite', '/srv/var/phrame.sqlite'];
+        yield 'trimmed whitespace' => ['  sqlite:/srv/var/phrame.sqlite  ', '/srv/var/phrame.sqlite'];
+        yield 'in-memory colon' => ['sqlite::memory:', null];
+        yield 'in-memory triple slash' => ['sqlite:///:memory:?cache=shared', null];
+        yield 'in-memory localhost' => ['sqlite://localhost/:memory:', null];
+        yield 'empty path' => ['sqlite:', null];
+        yield 'empty triple slash path' => ['sqlite:///', null];
+        yield 'non-sqlite memory' => ['memory://', null];
+        yield 'non-sqlite postgres' => ['pgsql://user:pass@localhost/phrame', null];
+    }
+
+    #[DataProvider('sqliteExtractFilePathProvider')]
+    public function testSqliteDsnExtractsDecodedFilePath(string $dsn, ?string $expected): void
+    {
+        self::assertSame($expected, SqliteDsn::extractFilePath($dsn));
+    }
+
+    public function testSqliteDsnIsAbsolutePathHandlesEmptyAndRelativePaths(): void
+    {
+        self::assertFalse(SqliteDsn::isAbsolutePath(''));
+        self::assertFalse(SqliteDsn::isAbsolutePath('var/phrame.sqlite'));
+        self::assertFalse(SqliteDsn::isAbsolutePath('./var/phrame.sqlite'));
+        self::assertTrue(SqliteDsn::isAbsolutePath('/var/phrame.sqlite'));
+        self::assertTrue(SqliteDsn::isAbsolutePath('\\server\\share'));
+        self::assertTrue(SqliteDsn::isAbsolutePath('C:\\data\\phrame.sqlite'));
+        self::assertTrue(SqliteDsn::isAbsolutePath('d:/data/phrame.sqlite'));
+    }
+
+    public function testSqliteDsnMarksDsnParametersAsSensitive(): void
+    {
+        foreach (['resolveRelativePath', 'extractFilePath', 'parse'] as $methodName) {
+            $method = new ReflectionMethod(SqliteDsn::class, $methodName);
+            $parameters = $method->getParameters();
+            self::assertNotEmpty($parameters);
+            self::assertSame('dsn', $parameters[0]->getName());
+            self::assertNotEmpty(
+                $parameters[0]->getAttributes(SensitiveParameter::class),
+                sprintf('Expected #[SensitiveParameter] on SqliteDsn::%s($dsn).', $methodName),
+            );
+        }
     }
 }
