@@ -7,6 +7,7 @@ namespace App\Tests\Command;
 use App\AppBootstrap;
 use App\AppConfig;
 use App\Command\UserPasswordCommand;
+use App\Tests\Fixtures\TestSiteSeeder;
 use InvalidArgumentException;
 use PhrameCms\Cli\CliApplication;
 use PhrameCms\Cli\ExitCode;
@@ -311,6 +312,8 @@ final class UserPasswordCommandTest extends TestCase
             configSyncDir: $this->tempDir . '/config/sync',
         ));
         $container = $kernel->container();
+        TestSiteSeeder::seed($container);
+
         $cli = $container->get(CliApplication::class);
         $bus = $container->get(OperationBus::class);
         $users = $container->get(UserRepositoryInterface::class);
@@ -320,14 +323,6 @@ final class UserPasswordCommandTest extends TestCase
         self::assertInstanceOf(OperationBus::class, $bus);
         self::assertInstanceOf(UserRepositoryInterface::class, $users);
         self::assertInstanceOf(SessionAuthenticatorInterface::class, $sessions);
-
-        [$installExit] = $this->runCli($cli, [
-            'bin/phrame',
-            'site:install',
-            '--admin-password=InitialAdminPassword123!',
-            '--json',
-        ]);
-        self::assertSame(ExitCode::Ok, $installExit);
 
         return [
             'cli' => $cli,
