@@ -281,6 +281,7 @@ final class UserLoginCommandTest extends TestCase
         self::assertFalse($payload['ok']);
         self::assertIsArray($payload['error'] ?? null);
         self::assertSame('validation_error', $payload['error']['code'] ?? null);
+        self::assertSame('cli_error', $payload['error']['type'] ?? null);
         self::assertIsString($payload['error']['message'] ?? null);
         self::assertStringContainsString('Invalid --uri value', $payload['error']['message']);
     }
@@ -336,6 +337,7 @@ final class UserLoginCommandTest extends TestCase
         self::assertFalse($payload['ok']);
         self::assertIsArray($payload['error'] ?? null);
         self::assertSame('validation_error', $payload['error']['code'] ?? null);
+        self::assertSame('cli_error', $payload['error']['type'] ?? null);
         self::assertIsString($payload['error']['message'] ?? null);
         self::assertStringContainsString('query strings and fragments are not allowed', $payload['error']['message']);
     }

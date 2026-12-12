@@ -111,7 +111,7 @@ final readonly class UserPasswordCommand implements CommandInterface
         $rawUser = $input->argument('user');
         $identifier = is_string($rawUser) ? trim($rawUser) : '';
         if ($identifier === '') {
-            return self::fail($output, ExitCode::ValidationError, 'validation_error', 'Target user identifier cannot be empty.');
+            return CliErrorResponder::fail($output, ExitCode::ValidationError, 'validation_error', 'Target user identifier cannot be empty.');
         }
 
         $rawPasswordOption = $input->option('password');
@@ -122,7 +122,7 @@ final readonly class UserPasswordCommand implements CommandInterface
 
         $sourceCount = ($hasPasswordOption ? 1 : 0) + ($generate ? 1 : 0) + ($passwordStdin ? 1 : 0);
         if ($sourceCount === 0) {
-            return self::fail(
+            return CliErrorResponder::fail(
                 $output,
                 ExitCode::ValidationError,
                 'validation_error',
@@ -131,7 +131,7 @@ final readonly class UserPasswordCommand implements CommandInterface
         }
 
         if ($sourceCount > 1) {
-            return self::fail(
+            return CliErrorResponder::fail(
                 $output,
                 ExitCode::ValidationError,
                 'validation_error',
@@ -141,7 +141,7 @@ final readonly class UserPasswordCommand implements CommandInterface
 
         $user = $this->users->findByUsername($identifier) ?? $this->users->findById($identifier);
         if ($user === null) {
-            return self::fail(
+            return CliErrorResponder::fail(
                 $output,
                 ExitCode::NotFound,
                 'not_found',
@@ -157,7 +157,7 @@ final readonly class UserPasswordCommand implements CommandInterface
             $password = $this->readPasswordFromStdin();
         } else {
             if (!is_string($rawPasswordOption)) {
-                return self::fail(
+                return CliErrorResponder::fail(
                     $output,
                     ExitCode::ValidationError,
                     'validation_error',
@@ -241,27 +241,5 @@ final readonly class UserPasswordCommand implements CommandInterface
         } finally {
             fclose($stream);
         }
-    }
-
-    private static function fail(
-        CliOutputInterface $output,
-        ExitCode $exitCode,
-        string $code,
-        string $message,
-    ): ExitCode {
-        if ($output->isJsonMode()) {
-            $output->json([
-                'ok' => false,
-                'exitCode' => $exitCode->value,
-                'error' => [
-                    'code' => $code,
-                    'message' => $message,
-                ],
-            ]);
-        } else {
-            $output->error(sprintf('Error [%d]: %s', $exitCode->value, $message));
-        }
-
-        return $exitCode;
     }
 }

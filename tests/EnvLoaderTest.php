@@ -6,6 +6,10 @@ namespace App\Tests;
 
 use App\EnvLoader;
 use PHPUnit\Framework\TestCase;
+use ReflectionMethod;
+use RuntimeException;
+use SensitiveParameter;
+use SensitiveParameterValue;
 
 final class EnvLoaderTest extends TestCase
 {
@@ -214,6 +218,75 @@ final class EnvLoaderTest extends TestCase
             self::assertSame('keep_me', $_SERVER[$key] ?? null);
         } finally {
             unset($_ENV[$key], $_SERVER[$key]);
+        }
+    }
+
+    public function testStripsLeadingUtf8BomBeforeParsingFirstLine(): void
+    {
+        $envFile = $this->tempDir . '/.env';
+        file_put_contents($envFile, "\xEF\xBB\xBFFIRST_KEY=first_value\nSECOND_KEY=second_value\n");
+
+        $loaded = EnvLoader::load($envFile, []);
+
+        self::assertSame([
+            'FIRST_KEY' => 'first_value',
+            'SECOND_KEY' => 'second_value',
+        ], $loaded);
+    }
+
+    public function testLoadMarksExistingEnvAsSensitiveParameterAndRedactsStackTrace(): void
+    {
+        $method = new ReflectionMethod(EnvLoader::class, 'load');
+        $params = $method->getParameters();
+        self::assertCount(2, $params);
+        self::assertSame('existingEnv', $params[1]->getName());
+        self::assertNotEmpty($params[1]->getAttributes(SensitiveParameter::class));
+
+        $scheme = 'phrameenvfail' . bin2hex(random_bytes(4));
+        $wrapperClass = new class {
+            /** @var resource|null */
+            public mixed $context = null;
+
+            /**
+             * @return array<int|string, int>
+             */
+            public function url_stat(string $path, int $flags): array
+            {
+                return [
+                    'mode' => 0o100644,
+                    2 => 0o100644,
+                ];
+            }
+
+            public function stream_open(string $path, string $mode, int $options, ?string &$openedPath): bool
+            {
+                return false;
+            }
+        };
+
+        self::assertTrue(stream_wrapper_register($scheme, $wrapperClass::class));
+
+        try {
+            $previousHandler = set_error_handler(static fn(): bool => true);
+            try {
+                EnvLoader::load($scheme . '://unreadable.env', ['PHRAME_MCP_TOKEN' => 'super-secret-env-token']);
+                self::fail('Expected RuntimeException when reading unreadable environment file.');
+            } catch (RuntimeException $e) {
+                self::assertStringContainsString('Failed to read environment file', $e->getMessage());
+
+                if (!filter_var(ini_get('zend.exception_ignore_args'), FILTER_VALIDATE_BOOL)) {
+                    $trace = $e->getTrace();
+                    self::assertNotEmpty($trace);
+                    self::assertSame('load', $trace[0]['function']);
+                    self::assertIsArray($trace[0]['args'] ?? null);
+                    self::assertInstanceOf(SensitiveParameterValue::class, $trace[0]['args'][1] ?? null);
+                }
+            } finally {
+                restore_error_handler();
+                unset($previousHandler);
+            }
+        } finally {
+            stream_wrapper_unregister($scheme);
         }
     }
 }

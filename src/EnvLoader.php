@@ -25,8 +25,11 @@ final class EnvLoader
      *
      * @return array<string, string>
      */
-    public static function load(string $envFile, ?array $existingEnv = null): array
-    {
+    public static function load(
+        string $envFile,
+        #[SensitiveParameter]
+        ?array $existingEnv = null,
+    ): array {
         $existing = $existingEnv ?? self::processEnvironment();
 
         if (!is_file($envFile)) {
@@ -92,6 +95,10 @@ final class EnvLoader
      */
     private static function parse(string $contents): array
     {
+        if (str_starts_with($contents, "\xEF\xBB\xBF")) {
+            $contents = substr($contents, 3);
+        }
+
         $result = [];
         $lines = preg_split('/\r\n|\n|\r/', $contents);
         if ($lines === false) {

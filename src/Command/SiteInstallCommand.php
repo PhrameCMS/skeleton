@@ -18,8 +18,10 @@ use PhrameCms\Database\Schema\SchemaInstallReport;
 use PhrameCms\Database\Schema\SchemaInstallRunner;
 use PhrameCms\User\Contract\RoleRepositoryInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
+use PhrameCms\User\Exception\DuplicateUserException;
 use PhrameCms\User\Model\Role;
 use PhrameCms\User\Model\User;
+use PhrameCms\User\Operation\UserSetPasswordOperation;
 use PhrameCms\User\Security\AgentTokenManager;
 use Psr\Clock\ClockInterface;
 use RuntimeException;
@@ -287,6 +289,14 @@ final readonly class SiteInstallCommand implements CommandInterface
             return [$existing, false, null];
         }
 
+        $existingByEmail = $this->users->findByEmail($email);
+        if ($existingByEmail !== null) {
+            throw self::validationError(
+                'admin-email',
+                sprintf('Admin email "%s" is already in use by user "%s".', $email, $existingByEmail->username),
+            );
+        }
+
         $generatedPassword = null;
         if ($providedPassword === null) {
             $generatedPassword = self::generateStrongPassword();
@@ -307,7 +317,11 @@ final readonly class SiteInstallCommand implements CommandInterface
             passwordHash: self::hashPassword($plaintextPassword),
         );
 
-        $this->users->save($user);
+        try {
+            $this->users->save($user);
+        } catch (DuplicateUserException $e) {
+            throw self::validationError('admin-email', $e->getMessage());
+        }
 
         return [$user, true, $generatedPassword];
     }
@@ -339,6 +353,16 @@ final readonly class SiteInstallCommand implements CommandInterface
 
         if (!is_string($raw) || $raw === '') {
             throw self::validationError('admin-password', 'Admin password cannot be empty when explicitly provided.');
+        }
+
+        if (strlen($raw) < UserSetPasswordOperation::MIN_PASSWORD_LENGTH) {
+            throw self::validationError(
+                'admin-password',
+                sprintf(
+                    'Admin password must be at least %d characters.',
+                    UserSetPasswordOperation::MIN_PASSWORD_LENGTH,
+                ),
+            );
         }
 
         return $raw;

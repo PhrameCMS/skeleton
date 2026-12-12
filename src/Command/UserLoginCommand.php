@@ -101,12 +101,12 @@ final readonly class UserLoginCommand implements CommandInterface
         $rawUri = $input->option('uri');
         if ($rawUri !== null) {
             if (!is_string($rawUri)) {
-                return self::fail($output, ExitCode::ValidationError, 'validation_error', 'Option --uri must be a URL string.');
+                return CliErrorResponder::fail($output, ExitCode::ValidationError, 'validation_error', 'Option --uri must be a URL string.');
             }
             try {
                 $baseUrl = AppConfig::normalizeBaseUrl($rawUri);
             } catch (InvalidArgumentException $e) {
-                return self::fail(
+                return CliErrorResponder::fail(
                     $output,
                     ExitCode::ValidationError,
                     'validation_error',
@@ -117,7 +117,7 @@ final readonly class UserLoginCommand implements CommandInterface
             try {
                 $baseUrl = AppConfig::normalizeBaseUrl($this->defaultBaseUrl);
             } catch (InvalidArgumentException $e) {
-                return self::fail($output, ExitCode::ValidationError, 'validation_error', $e->getMessage());
+                return CliErrorResponder::fail($output, ExitCode::ValidationError, 'validation_error', $e->getMessage());
             }
         }
 
@@ -125,11 +125,11 @@ final readonly class UserLoginCommand implements CommandInterface
         $ttl = self::DEFAULT_TTL_SECONDS;
         if ($rawTtl !== null) {
             if (!is_string($rawTtl)) {
-                return self::fail($output, ExitCode::ValidationError, 'validation_error', 'Option --ttl must be a positive integer.');
+                return CliErrorResponder::fail($output, ExitCode::ValidationError, 'validation_error', 'Option --ttl must be a positive integer.');
             }
             $parsedTtl = filter_var(trim($rawTtl), FILTER_VALIDATE_INT);
             if ($parsedTtl === false || $parsedTtl <= 0 || $parsedTtl > OneTimeLoginManager::MAX_TTL_SECONDS) {
-                return self::fail(
+                return CliErrorResponder::fail(
                     $output,
                     ExitCode::ValidationError,
                     'validation_error',
@@ -143,14 +143,14 @@ final readonly class UserLoginCommand implements CommandInterface
         $redirectPath = self::DEFAULT_REDIRECT_PATH;
         if ($rawRedirect !== null) {
             if (!is_string($rawRedirect) || trim($rawRedirect) === '') {
-                return self::fail($output, ExitCode::ValidationError, 'validation_error', 'Option --redirect must be a non-empty relative path starting with "/".');
+                return CliErrorResponder::fail($output, ExitCode::ValidationError, 'validation_error', 'Option --redirect must be a non-empty relative path starting with "/".');
             }
             $redirectPath = trim($rawRedirect);
         }
 
         $user = $this->resolveUser($identifier);
         if ($user === null) {
-            return self::fail(
+            return CliErrorResponder::fail(
                 $output,
                 ExitCode::NotFound,
                 'not_found',
@@ -159,7 +159,7 @@ final readonly class UserLoginCommand implements CommandInterface
         }
 
         if (!$user->active) {
-            return self::fail(
+            return CliErrorResponder::fail(
                 $output,
                 ExitCode::ValidationError,
                 'validation_error',
@@ -175,7 +175,7 @@ final readonly class UserLoginCommand implements CommandInterface
                 redirectPath: $redirectPath,
             );
         } catch (UserException $e) {
-            return self::fail($output, ExitCode::ValidationError, 'validation_error', $e->getMessage());
+            return CliErrorResponder::fail($output, ExitCode::ValidationError, 'validation_error', $e->getMessage());
         }
 
         $path = self::ONE_TIME_LOGIN_PATH_PREFIX . $issued->plaintextToken;
@@ -244,27 +244,5 @@ final readonly class UserLoginCommand implements CommandInterface
 
             $offset += self::EMAIL_SCAN_BATCH_SIZE;
         }
-    }
-
-    private static function fail(
-        CliOutputInterface $output,
-        ExitCode $exitCode,
-        string $code,
-        string $message,
-    ): ExitCode {
-        if ($output->isJsonMode()) {
-            $output->json([
-                'ok' => false,
-                'exitCode' => $exitCode->value,
-                'error' => [
-                    'code' => $code,
-                    'message' => $message,
-                ],
-            ]);
-        } else {
-            $output->error(sprintf('Error [%d]: %s', $exitCode->value, $message));
-        }
-
-        return $exitCode;
     }
 }

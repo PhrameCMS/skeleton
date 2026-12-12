@@ -5,6 +5,7 @@ declare(strict_types=1);
 use App\AppBootstrap;
 use App\AppConfig;
 use App\EnvLoader;
+use App\Http\CliServerStaticGuard;
 use App\Http\ResponseEmitter;
 use Nyholm\Psr7\Factory\Psr17Factory;
 use Nyholm\Psr7Server\ServerRequestCreator;
@@ -15,25 +16,10 @@ use Psr\Http\Message\UploadedFileFactoryInterface;
 use Psr\Http\Message\UriFactoryInterface;
 
 if (PHP_SAPI === 'cli-server') {
-    $requestUri = $_SERVER['REQUEST_URI'] ?? '/';
-    $requestPath = is_string($requestUri) ? parse_url($requestUri, PHP_URL_PATH) : null;
+    require_once dirname(__DIR__) . '/src/Http/CliServerStaticGuard.php';
 
-    if (is_string($requestPath) && $requestPath !== '/') {
-        $decodedPath = rawurldecode($requestPath);
-        if (!str_contains($decodedPath, "\0")) {
-            $publicRoot = realpath(__DIR__);
-            $candidate = realpath(__DIR__ . '/' . ltrim($decodedPath, '/'));
-
-            if (
-                $publicRoot !== false
-                && $candidate !== false
-                && str_starts_with($candidate, $publicRoot . DIRECTORY_SEPARATOR)
-                && is_file($candidate)
-                && !str_ends_with(strtolower($candidate), '.php')
-            ) {
-                return false;
-            }
-        }
+    if (CliServerStaticGuard::shouldServeStaticFile(__DIR__, $_SERVER['REQUEST_URI'] ?? '/')) {
+        return false;
     }
 }
 
