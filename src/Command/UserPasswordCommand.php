@@ -167,7 +167,9 @@ final readonly class UserPasswordCommand implements CommandInterface
             $password = $rawPasswordOption;
         }
 
-        $actor = new CliActor('cli', ActorType::Human, ['user.write']);
+        // Local CLI operator command (trusted shell access): wildcard scope is required
+        // so `user.set_password` dominance checks allow resetting admin (`*`) accounts too.
+        $actor = new CliActor('cli', ActorType::Human, ['*']);
         $result = $this->operationBus->execute(new OperationRequest(
             operation: UserSetPasswordOperation::NAME,
             input: [

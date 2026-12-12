@@ -3,13 +3,11 @@
     "description": "Runnable PHP 8.5 starter project template for PhrameCMS.",
     "type": "project",
     "license": "MIT",
-    "minimum-stability": "dev",
-    "prefer-stable": true,
     "require": {
         "php": "^8.5",
         "nyholm/psr7": "^1.8",
         "nyholm/psr7-server": "^1.1",
-        "phramecms/cms": "^0.3 || dev-main"
+        "phramecms/cms": "^0.3"
     },
     "require-dev": {
         "friendsofphp/php-cs-fixer": "^3.95",
