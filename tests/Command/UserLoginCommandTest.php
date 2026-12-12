@@ -7,6 +7,7 @@ namespace App\Tests\Command;
 use App\AppBootstrap;
 use App\AppConfig;
 use App\Command\UserLoginCommand;
+use App\Tests\Fixtures\TestSiteSeeder;
 use DateTimeImmutable;
 use DateTimeZone;
 use Nyholm\Psr7\Factory\Psr17Factory;
@@ -18,6 +19,7 @@ use PhrameCms\User\Contract\OneTimeLoginManagerInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
 use PhrameCms\User\Http\SessionCookie;
 use PhrameCms\User\Model\User;
+use PhrameCms\User\Security\OneTimeLoginManager;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\ResponseInterface;
@@ -342,6 +344,44 @@ final class UserLoginCommandTest extends TestCase
         self::assertStringContainsString('query strings and fragments are not allowed', $payload['error']['message']);
     }
 
+    public function testAcceptsExactMinAndMaxTtlBoundariesAndRejectsAboveMax(): void
+    {
+        $env = $this->bootInstalledSite();
+
+        [$minExit, $minStdout, $minStderr] = $this->runCli($env['cli'], [
+            'bin/phrame',
+            'user:login',
+            'admin',
+            '--ttl=1',
+            '--json',
+        ]);
+        self::assertSame(ExitCode::Ok, $minExit);
+        self::assertSame('', $minStderr);
+        self::assertSame(1, $this->decodeJson($minStdout)['ttl_seconds'] ?? null);
+
+        $maxTtl = OneTimeLoginManager::MAX_TTL_SECONDS;
+        [$maxExit, $maxStdout, $maxStderr] = $this->runCli($env['cli'], [
+            'bin/phrame',
+            'user:login',
+            'admin',
+            '--ttl=' . $maxTtl,
+            '--json',
+        ]);
+        self::assertSame(ExitCode::Ok, $maxExit);
+        self::assertSame('', $maxStderr);
+        self::assertSame($maxTtl, $this->decodeJson($maxStdout)['ttl_seconds'] ?? null);
+
+        [$overExit, $overStdout] = $this->runCli($env['cli'], [
+            'bin/phrame',
+            'user:login',
+            'admin',
+            '--ttl=' . ($maxTtl + 1),
+            '--json',
+        ]);
+        self::assertSame(ExitCode::ValidationError, $overExit);
+        self::assertFalse($this->decodeJson($overStdout)['ok']);
+    }
+
     /**
      * @return array{
      *     cli: CliApplication,
@@ -358,6 +398,8 @@ final class UserLoginCommandTest extends TestCase
             baseUrl: $baseUrl,
         ));
         $container = $kernel->container();
+        TestSiteSeeder::seed($container);
+
         $cli = $container->get(CliApplication::class);
         $httpKernel = $container->get(HttpKernel::class);
         $users = $container->get(UserRepositoryInterface::class);
@@ -365,14 +407,6 @@ final class UserLoginCommandTest extends TestCase
         self::assertInstanceOf(CliApplication::class, $cli);
         self::assertInstanceOf(HttpKernel::class, $httpKernel);
         self::assertInstanceOf(UserRepositoryInterface::class, $users);
-
-        [$installExit] = $this->runCli($cli, [
-            'bin/phrame',
-            'site:install',
-            '--admin-password=InitialAdminPassword123!',
-            '--json',
-        ]);
-        self::assertSame(ExitCode::Ok, $installExit);
 
         return [
             'cli' => $cli,

@@ -726,6 +726,93 @@ final class ModuleDiscoveryTest extends TestCase
         ModuleDiscovery::discoverComposerModules($this->tempDir . '/vendor/composer/installed.json');
     }
 
+    public function testConfigFileContinuesLoadingNonReservedModulesAfterReservedClass(): void
+    {
+        $this->writeConfigModules(sprintf(
+            "<?php\n\ndeclare(strict_types=1);\n\nreturn [\\%s::class, \\%s::class];\n",
+            FullStackCustomModule::class,
+            SecondaryCustomModule::class,
+        ));
+
+        $loaded = ModuleDiscovery::loadConfigFile(
+            $this->tempDir . '/config/modules.php',
+            [FullStackCustomModule::class],
+        );
+
+        self::assertSame([SecondaryCustomModule::NAME], self::moduleNames($loaded));
+    }
+
+    public function testComposerDiscoveryDeduplicatesAndContinuesPastDuplicateOrExcludedEntries(): void
+    {
+        $this->writeInstalledJson([
+            'packages' => [
+                [
+                    'name' => 'acme/first',
+                    'extra' => [
+                        'phramecms' => [
+                            'modules' => [
+                                FullStackCustomModule::class,
+                                FullStackCustomModule::class,
+                                SecondaryCustomModule::class,
+                            ],
+                        ],
+                    ],
+                ],
+                [
+                    'name' => 'acme/second',
+                    'extra' => [
+                        'phramecms' => [
+                            'modules' => [
+                                FullStackCustomModule::class,
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+        ]);
+
+        $all = ModuleDiscovery::discoverComposerModules($this->tempDir . '/vendor/composer/installed.json');
+        self::assertSame([FullStackCustomModule::NAME, SecondaryCustomModule::NAME], self::moduleNames($all));
+
+        $excludingFirst = ModuleDiscovery::discoverComposerModules(
+            $this->tempDir . '/vendor/composer/installed.json',
+            [FullStackCustomModule::class],
+        );
+        self::assertSame([SecondaryCustomModule::NAME], self::moduleNames($excludingFirst));
+    }
+
+    public function testComposerDiscoveryDeduplicatesCaseVariantDuplicateClassWithoutEmittingSecondEntry(): void
+    {
+        $this->writeInstalledJson([
+            'packages' => [
+                [
+                    'name' => 'acme/first',
+                    'extra' => [
+                        'phramecms' => [
+                            'modules' => [
+                                FullStackCustomModule::class,
+                            ],
+                        ],
+                    ],
+                ],
+                [
+                    'name' => 'acme/second',
+                    'extra' => [
+                        'phramecms' => [
+                            'modules' => [
+                                strtolower(FullStackCustomModule::class),
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+        ]);
+
+        $discovered = ModuleDiscovery::discoverComposerModules($this->tempDir . '/vendor/composer/installed.json');
+        self::assertCount(1, $discovered);
+        self::assertSame([FullStackCustomModule::NAME], self::moduleNames($discovered));
+    }
+
     private function writeConfigModules(string $phpSource): void
     {
         $dir = $this->tempDir . '/config';

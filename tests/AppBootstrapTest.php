@@ -44,6 +44,7 @@ use Psr\Http\Message\ResponseInterface;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use ReflectionMethod;
+use RuntimeException;
 use SensitiveParameter;
 use SplFileInfo;
 
@@ -671,6 +672,29 @@ final class AppBootstrapTest extends TestCase
         self::assertDirectoryExists($this->tempDir . '/var/my dir');
         self::assertFileExists($this->tempDir . '/var/my dir/phrame.sqlite');
         self::assertDirectoryDoesNotExist($this->tempDir . '/var/my%20dir');
+    }
+
+    public function testThrowsRuntimeExceptionWhenSqliteParentDirectoryCannotBeCreated(): void
+    {
+        $blockingFile = $this->tempDir . '/not-a-dir';
+        file_put_contents($blockingFile, 'blocker');
+
+        $config = new AppConfig(
+            projectRoot: $this->tempDir,
+            dsn: 'sqlite:' . $blockingFile . '/phrame.sqlite',
+            configSyncDir: $this->tempDir . '/config/sync',
+        );
+
+        $previousHandler = set_error_handler(static fn(): bool => true);
+        try {
+            $this->expectException(RuntimeException::class);
+            $this->expectExceptionMessage('Failed to create SQLite database directory');
+
+            AppBootstrap::boot($config);
+        } finally {
+            restore_error_handler();
+            unset($previousHandler);
+        }
     }
 
     public function testAppModuleMetadataAndDependencies(): void

@@ -7,16 +7,24 @@ namespace App\Tests\Mcp;
 use App\AppBootstrap;
 use App\AppConfig;
 use App\Mcp\StdioRunner;
+use App\Tests\Fixtures\TestSiteSeeder;
 use DateTimeImmutable;
 use InvalidArgumentException;
-use PhrameCms\Cli\CliApplication;
 use PhrameCms\Cli\ExitCode;
+use PhrameCms\Core\Contract\ActorInterface;
 use PhrameCms\Mcp\Contract\McpServerInterface;
+use PhrameCms\Mcp\Protocol\JsonRpcRequest;
+use PhrameCms\Mcp\Protocol\JsonRpcResponse;
 use PhrameCms\User\Contract\TokenAuthenticatorInterface;
 use PhrameCms\User\Security\AgentTokenManager;
+use PhrameCms\User\Security\AuthenticatedActor;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
+use RuntimeException;
+use SensitiveParameter;
 use SplFileInfo;
 
 final class StdioRunnerTest extends TestCase
@@ -154,7 +162,7 @@ final class StdioRunnerTest extends TestCase
                 'id' => 3,
                 'method' => 'tools/call',
                 'params' => [
-                    'name' => 'config.list',
+                    'name' => 'config_list',
                     'arguments' => [],
                 ],
             ], JSON_THROW_ON_ERROR),
@@ -234,6 +242,40 @@ final class StdioRunnerTest extends TestCase
         $runner->run(['bin/phrame-mcp'], [], error: 'not-a-stream');
     }
 
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function testCustomErrorStreamDoesNotAlsoWriteToProcessStderr(): void
+    {
+        $auth = new class implements TokenAuthenticatorInterface {
+            public function authenticate(
+                #[SensitiveParameter]
+                string $bearerToken,
+                ?string $sessionId = null,
+            ): AuthenticatedActor {
+                throw new RuntimeException('unused');
+            }
+        };
+        $server = new class implements McpServerInterface {
+            public function handle(JsonRpcRequest $request, ActorInterface $actor): ?JsonRpcResponse
+            {
+                return null;
+            }
+        };
+
+        $error = fopen('php://memory', 'wb+');
+        self::assertIsResource($error);
+        try {
+            $exit = (new StdioRunner($auth, $server))->run(['bin/phrame-mcp'], [], error: $error);
+            self::assertSame(ExitCode::AuthorizationDenied, $exit);
+            rewind($error);
+            $captured = stream_get_contents($error);
+            self::assertIsString($captured);
+            self::assertStringContainsString('[phrame-mcp] Authentication required', $captured);
+        } finally {
+            fclose($error);
+        }
+    }
+
     /**
      * @return array{StdioRunner, AgentTokenManager, string}
      */
@@ -245,29 +287,7 @@ final class StdioRunnerTest extends TestCase
             configSyncDir: $this->tempDir . '/config/sync',
         ));
         $container = $kernel->container();
-
-        $cli = $container->get(CliApplication::class);
-        self::assertInstanceOf(CliApplication::class, $cli);
-
-        $stdout = fopen('php://memory', 'wb+');
-        $stderr = fopen('php://memory', 'wb+');
-        self::assertIsResource($stdout);
-        self::assertIsResource($stderr);
-        try {
-            $exit = $cli->run(['bin/phrame', 'site:install', '--json'], $stdout, $stderr);
-            self::assertSame(ExitCode::Ok, $exit);
-            rewind($stdout);
-            $raw = stream_get_contents($stdout);
-            self::assertIsString($raw);
-            $payload = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
-            self::assertIsArray($payload);
-            self::assertIsArray($payload['admin_user']);
-            self::assertIsString($payload['admin_user']['id']);
-            $adminUserId = $payload['admin_user']['id'];
-        } finally {
-            fclose($stdout);
-            fclose($stderr);
-        }
+        $adminUser = TestSiteSeeder::seed($container);
 
         $authenticator = $container->get(TokenAuthenticatorInterface::class);
         $server = $container->get(McpServerInterface::class);
@@ -276,7 +296,7 @@ final class StdioRunnerTest extends TestCase
         self::assertInstanceOf(McpServerInterface::class, $server);
         self::assertInstanceOf(AgentTokenManager::class, $tokenManager);
 
-        return [new StdioRunner($authenticator, $server), $tokenManager, $adminUserId];
+        return [new StdioRunner($authenticator, $server), $tokenManager, $adminUser->id];
     }
 
     /**

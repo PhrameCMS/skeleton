@@ -8,6 +8,7 @@ use App\AppBootstrap;
 use App\AppConfig;
 use App\Command\SiteInstallCommand;
 use App\Tests\Fixtures\FullStackCustomModule;
+use App\Tests\Fixtures\TestSiteSeeder;
 use PhrameCms\Cli\CliApplication;
 use PhrameCms\Cli\ExitCode;
 use PhrameCms\Cli\Input\CliInput;
@@ -514,6 +515,7 @@ final class SiteInstallCommandTest extends TestCase
             configSyncDir: $this->tempDir . '/config/sync',
         ));
         $container = $kernel->container();
+        TestSiteSeeder::seedAdminUserOnly($container);
 
         $userSchemaInstaller = $container->get(UserSchemaInstaller::class);
         $entitySchemaInstaller = $container->get(EntitySchemaInstaller::class);
@@ -609,6 +611,7 @@ final class SiteInstallCommandTest extends TestCase
             extraModules: [new FullStackCustomModule()],
         );
         $container = $kernel->container();
+        TestSiteSeeder::seedAdminUserOnly($container);
         $cli = $container->get(CliApplication::class);
         $connection = $container->get(ConnectionInterface::class);
         self::assertInstanceOf(CliApplication::class, $cli);
@@ -652,6 +655,7 @@ final class SiteInstallCommandTest extends TestCase
             dsn: 'memory://',
             configSyncDir: $this->tempDir . '/config/sync',
         ));
+        TestSiteSeeder::seed($kernel->container());
         $cli = $kernel->container()->get(CliApplication::class);
         self::assertInstanceOf(CliApplication::class, $cli);
 
@@ -700,6 +704,7 @@ final class SiteInstallCommandTest extends TestCase
             dsn: 'memory://',
             configSyncDir: $this->tempDir . '/config/sync',
         ));
+        TestSiteSeeder::seed($kernel->container());
         $cli = $kernel->container()->get(CliApplication::class);
         self::assertInstanceOf(CliApplication::class, $cli);
 
@@ -730,6 +735,7 @@ final class SiteInstallCommandTest extends TestCase
             configSyncDir: $this->tempDir . '/config/sync',
         ));
         $container = $kernel->container();
+        TestSiteSeeder::seed($container);
         $runner = $container->get(SchemaInstallRunner::class);
         $roles = $container->get(RoleRepositoryInterface::class);
         $users = $container->get(UserRepositoryInterface::class);

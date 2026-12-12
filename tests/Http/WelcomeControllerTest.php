@@ -146,17 +146,41 @@ final class WelcomeControllerTest extends TestCase
             'text/html;q=0.4, text/html;q=0.9, application/json;q=0.7',
             'text/html; charset=utf-8',
         ];
+        yield 'duplicate html ranges descending use highest quality' => [
+            'text/html;q=0.9, text/html;q=0.4, application/json;q=0.7',
+            'text/html; charset=utf-8',
+        ];
         yield 'duplicate json ranges use highest quality' => [
             'application/json;q=0.4, application/json;q=0.9, text/html;q=0.7',
+            'application/json',
+        ];
+        yield 'duplicate json ranges descending use highest quality' => [
+            'application/json;q=0.9, application/json;q=0.4, text/html;q=0.7',
             'application/json',
         ];
         yield 'duplicate application wildcard ranges use highest quality' => [
             'application/*;q=0.4, application/*;q=0.9, text/html;q=0.7',
             'application/json',
         ];
+        yield 'duplicate application wildcard ranges descending use highest quality' => [
+            'application/*;q=0.9, application/*;q=0.4, text/html;q=0.7',
+            'application/json',
+        ];
         yield 'duplicate any wildcard ranges use highest quality' => [
             '*/*;q=0.4, */*;q=0.9, text/html;q=0.7',
             'application/json',
+        ];
+        yield 'duplicate any wildcard ranges descending use highest quality' => [
+            '*/*;q=0.9, */*;q=0.4, text/html;q=0.7',
+            'application/json',
+        ];
+        yield 'exact json overrides higher application wildcard' => [
+            'text/html;q=0.5, application/json;q=0.2, application/*;q=0.9',
+            'text/html; charset=utf-8',
+        ];
+        yield 'application wildcard overrides higher any wildcard' => [
+            'text/html;q=0.5, application/*;q=0.2, */*;q=0.9',
+            'text/html; charset=utf-8',
         ];
         yield 'extra media parameters before q-value' => [
             'text/html; level=1; q=0.8, application/json; q=0.5',
@@ -172,6 +196,22 @@ final class WelcomeControllerTest extends TestCase
         ];
         yield 'out-of-range q-value ignores html entry' => [
             'text/html;q=1.5',
+            'application/json',
+        ];
+        yield 'prefixed invalid q-value ignores html entry' => [
+            'text/html;q=20.5',
+            'application/json',
+        ];
+        yield 'suffixed invalid q-value ignores html entry' => [
+            'text/html;q=0.5x',
+            'application/json',
+        ];
+        yield 'four-digit decimal q-value ignores html entry' => [
+            'text/html;q=0.5000',
+            'application/json',
+        ];
+        yield 'over-one three-digit q-value ignores html entry' => [
+            'text/html;q=1.0001',
             'application/json',
         ];
         yield 'empty segments and bare parameters are skipped cleanly' => [

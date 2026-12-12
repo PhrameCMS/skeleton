@@ -484,7 +484,7 @@ final class EndToEndSmokeTest extends TestCase
         $mcpRequests = implode("\n", [
             json_encode(['jsonrpc' => '2.0', 'id' => 1, 'method' => 'initialize', 'params' => []], JSON_THROW_ON_ERROR),
             json_encode(['jsonrpc' => '2.0', 'id' => 2, 'method' => 'tools/list', 'params' => []], JSON_THROW_ON_ERROR),
-            json_encode(['jsonrpc' => '2.0', 'id' => 3, 'method' => 'tools/call', 'params' => ['name' => 'config.list', 'arguments' => []]], JSON_THROW_ON_ERROR),
+            json_encode(['jsonrpc' => '2.0', 'id' => 3, 'method' => 'tools/call', 'params' => ['name' => 'config_list', 'arguments' => []]], JSON_THROW_ON_ERROR),
         ]) . "\n";
 
         $stdin = fopen('php://memory', 'wb+');
