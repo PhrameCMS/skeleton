@@ -243,6 +243,10 @@ final class UserPasswordCommandTest extends TestCase
         $notFoundPayload = $this->decodeJson($notFoundJsonOut);
         self::assertFalse($notFoundPayload['ok']);
         self::assertSame(4, $notFoundPayload['exitCode']);
+        self::assertIsArray($notFoundPayload['error'] ?? null);
+        self::assertSame('not_found', $notFoundPayload['error']['code'] ?? null);
+        self::assertSame('cli_error', $notFoundPayload['error']['type'] ?? null);
+        self::assertIsString($notFoundPayload['error']['message'] ?? null);
 
         // Missing password source -> ExitCode::ValidationError (2)
         [$missingSourceExit, $missingSourceOut] = $this->runCli($env['cli'], [
@@ -252,7 +256,11 @@ final class UserPasswordCommandTest extends TestCase
             '--json',
         ]);
         self::assertSame(ExitCode::ValidationError, $missingSourceExit);
-        self::assertFalse($this->decodeJson($missingSourceOut)['ok']);
+        $missingSourcePayload = $this->decodeJson($missingSourceOut);
+        self::assertFalse($missingSourcePayload['ok']);
+        self::assertIsArray($missingSourcePayload['error'] ?? null);
+        self::assertSame('validation_error', $missingSourcePayload['error']['code'] ?? null);
+        self::assertSame('cli_error', $missingSourcePayload['error']['type'] ?? null);
 
         // Conflicting --password and --generate -> ExitCode::ValidationError (2)
         [$conflictExit, $conflictOut] = $this->runCli($env['cli'], [

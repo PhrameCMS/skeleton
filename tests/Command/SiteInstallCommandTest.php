@@ -16,6 +16,7 @@ use PhrameCms\Config\Storage\ConfigDatabaseSchemaInstaller;
 use PhrameCms\Config\Storage\InMemoryConfigStorage;
 use PhrameCms\Config\Storage\InMemorySnapshotStore;
 use PhrameCms\Core\Clock\SystemClock;
+use PhrameCms\Core\Exception\ValidationException;
 use PhrameCms\Database\Contract\ConnectionInterface;
 use PhrameCms\Database\Driver\InMemoryConnection;
 use PhrameCms\Database\Schema\SchemaInstallRunner;
@@ -24,6 +25,7 @@ use PhrameCms\Proposal\Storage\ProposalSchemaInstaller;
 use PhrameCms\User\Contract\RoleRepositoryInterface;
 use PhrameCms\User\Contract\TokenAuthenticatorInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
+use PhrameCms\User\Exception\DuplicateUserException;
 use PhrameCms\User\Model\User;
 use PhrameCms\User\Repository\DatabaseUserRepository;
 use PhrameCms\User\Schema\UserSchemaInstaller;
@@ -361,6 +363,7 @@ final class SiteInstallCommandTest extends TestCase
         yield 'empty username' => [['bin/phrame', 'site:install', '--admin-user=']];
         yield 'whitespace username' => [['bin/phrame', 'site:install', '--admin-user=   ']];
         yield 'empty password' => [['bin/phrame', 'site:install', '--admin-password=']];
+        yield 'too short password (7 chars)' => [['bin/phrame', 'site:install', '--admin-password=1234567']];
         yield 'empty agent name' => [['bin/phrame', 'site:install', '--agent-name=   ']];
         yield 'empty scopes' => [['bin/phrame', 'site:install', '--agent-scopes=']];
         yield 'commas only scopes' => [['bin/phrame', 'site:install', '--issue-agent-token', '--agent-scopes= , , ']];
@@ -388,6 +391,119 @@ final class SiteInstallCommandTest extends TestCase
         $payload = $this->decodeJson($stdout);
         self::assertFalse($payload['ok']);
         self::assertSame(2, $payload['exitCode']);
+    }
+
+    public function testAcceptsMinimumEightCharAdminPasswordAndRejectsDuplicateAdminEmail(): void
+    {
+        $kernel = AppBootstrap::boot(new AppConfig(
+            projectRoot: $this->tempDir,
+            dsn: 'memory://',
+            configSyncDir: $this->tempDir . '/config/sync',
+        ));
+        $cli = $kernel->container()->get(CliApplication::class);
+        self::assertInstanceOf(CliApplication::class, $cli);
+
+        // Exactly 8 characters passes minimum length boundary
+        [$firstExit, $firstStdout, $firstStderr] = $this->runCli($cli, [
+            'bin/phrame',
+            'site:install',
+            '--admin-user=primary',
+            '--admin-email=admin@example.com',
+            '--admin-password=12345678',
+            '--json',
+        ]);
+        self::assertSame(ExitCode::Ok, $firstExit);
+        self::assertSame('', $firstStderr);
+        self::assertTrue($this->decodeJson($firstStdout)['ok']);
+
+        // Different username with colliding email (case-insensitive) fails with ValidationError (exit code 2)
+        [$dupExit, $dupStdout] = $this->runCli($cli, [
+            'bin/phrame',
+            'site:install',
+            '--admin-user=secondary',
+            '--admin-email=ADMIN@EXAMPLE.COM',
+            '--admin-password=ValidPassword123!',
+            '--json',
+        ]);
+        self::assertSame(ExitCode::ValidationError, $dupExit);
+        $dupPayload = $this->decodeJson($dupStdout);
+        self::assertFalse($dupPayload['ok']);
+        self::assertSame(2, $dupPayload['exitCode']);
+        self::assertIsArray($dupPayload['error'] ?? null);
+        self::assertSame('validation_error', $dupPayload['error']['code'] ?? null);
+        self::assertSame(ValidationException::class, $dupPayload['error']['type'] ?? null);
+        self::assertIsString($dupPayload['error']['message'] ?? null);
+        self::assertStringContainsString('already in use', $dupPayload['error']['message']);
+    }
+
+    public function testSurfacesDuplicateUserExceptionOnSaveAsValidationException(): void
+    {
+        $kernel = AppBootstrap::boot(new AppConfig(
+            projectRoot: $this->tempDir,
+            dsn: 'memory://',
+            configSyncDir: $this->tempDir . '/config/sync',
+        ));
+        $container = $kernel->container();
+        $runner = $container->get(SchemaInstallRunner::class);
+        $roles = $container->get(RoleRepositoryInterface::class);
+        $agentTokenManager = $container->get(AgentTokenManager::class);
+        self::assertInstanceOf(SchemaInstallRunner::class, $runner);
+        self::assertInstanceOf(RoleRepositoryInterface::class, $roles);
+        self::assertInstanceOf(AgentTokenManager::class, $agentTokenManager);
+
+        $racyUsers = new class implements UserRepositoryInterface {
+            public function findById(string $id): ?User
+            {
+                return null;
+            }
+
+            public function findByUsername(string $username): ?User
+            {
+                return null;
+            }
+
+            public function findByEmail(string $email): ?User
+            {
+                return null;
+            }
+
+            public function save(User $user): void
+            {
+                throw new DuplicateUserException('A user with email "admin@example.com" already exists.');
+            }
+
+            public function list(int $limit = 50, int $offset = 0): array
+            {
+                return [];
+            }
+
+            public function assignRole(string $userId, string $roleId): void {}
+
+            public function revokeRole(string $userId, string $roleId): void {}
+        };
+
+        $command = new SiteInstallCommand(
+            schemaInstallRunner: $runner,
+            roles: $roles,
+            users: $racyUsers,
+            agentTokenManager: $agentTokenManager,
+            clock: new SystemClock(),
+        );
+        $cli = new CliApplication([$command]);
+
+        [$exitCode, $stdout] = $this->runCli($cli, [
+            'bin/phrame',
+            'site:install',
+            '--admin-password=ValidPassword123!',
+            '--json',
+        ]);
+
+        self::assertSame(ExitCode::ValidationError, $exitCode);
+        $payload = $this->decodeJson($stdout);
+        self::assertFalse($payload['ok']);
+        self::assertIsArray($payload['error'] ?? null);
+        self::assertSame('validation_error', $payload['error']['code'] ?? null);
+        self::assertSame(ValidationException::class, $payload['error']['type'] ?? null);
     }
 
     public function testSkipsDatabaseConfigEnsureSchemaForNonDatabaseStorages(): void
