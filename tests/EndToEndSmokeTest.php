@@ -120,6 +120,63 @@ final class EndToEndSmokeTest extends TestCase
         self::assertStringContainsString('Authentication required', $process->getErrorOutput());
     }
 
+    public function testBinPhrameMcpKeepsStdoutPureOnBootstrapAndRuntimeErrors(): void
+    {
+        $root = dirname(__DIR__);
+
+        // 1. Invalid configuration under display_errors=1 writes only to stderr and exits 1
+        $invalidConfigProcess = new Process(
+            command: [PHP_BINARY, '-d', 'display_errors=1', $root . '/bin/phrame-mcp'],
+            cwd: $root,
+            env: [
+                'PHRAME_DSN' => 'memory://',
+                'PHRAME_CONFIG_SYNC_DIR' => $this->tempDir . '/config/sync',
+                'PHRAME_HTTP_PORT' => 'not-a-port',
+            ],
+        );
+        $invalidConfigProcess->run();
+
+        self::assertSame(ExitCode::RuntimeError->value, $invalidConfigProcess->getExitCode());
+        self::assertSame('', $invalidConfigProcess->getOutput());
+        self::assertStringContainsString('[phrame-mcp]', $invalidConfigProcess->getErrorOutput());
+        self::assertStringContainsString('PHRAME_HTTP_PORT', $invalidConfigProcess->getErrorOutput());
+
+        // 2. PHP warning during bootstrap (mkdir against a regular file) under display_errors=1
+        //    proves display_errors=stderr keeps stdout strictly empty and exits 1
+        $blockingFile = $this->tempDir . '/not-a-dir';
+        file_put_contents($blockingFile, 'blocker');
+
+        $warningAndBootstrapErrorProcess = new Process(
+            command: [PHP_BINARY, '-d', 'display_errors=1', $root . '/bin/phrame-mcp'],
+            cwd: $root,
+            env: [
+                'PHRAME_DSN' => 'sqlite:' . $blockingFile . '/phrame.sqlite',
+                'PHRAME_CONFIG_SYNC_DIR' => $this->tempDir . '/config/sync',
+            ],
+        );
+        $warningAndBootstrapErrorProcess->run();
+
+        self::assertSame(ExitCode::RuntimeError->value, $warningAndBootstrapErrorProcess->getExitCode());
+        self::assertSame('', $warningAndBootstrapErrorProcess->getOutput());
+        self::assertStringContainsString('[phrame-mcp]', $warningAndBootstrapErrorProcess->getErrorOutput());
+        self::assertStringContainsString('Failed to create SQLite database directory', $warningAndBootstrapErrorProcess->getErrorOutput());
+
+        // 3. Invalid database DSN under display_errors=1 keeps stdout empty and exits 1
+        $invalidDsnProcess = new Process(
+            command: [PHP_BINARY, '-d', 'display_errors=1', $root . '/bin/phrame-mcp'],
+            cwd: $root,
+            env: [
+                'PHRAME_DSN' => 'unsupported://localhost/phrame',
+                'PHRAME_CONFIG_SYNC_DIR' => $this->tempDir . '/config/sync',
+            ],
+        );
+        $invalidDsnProcess->run();
+
+        self::assertSame(ExitCode::RuntimeError->value, $invalidDsnProcess->getExitCode());
+        self::assertSame('', $invalidDsnProcess->getOutput());
+        self::assertStringContainsString('[phrame-mcp]', $invalidDsnProcess->getErrorOutput());
+    }
+
     public function testBinPhrameModulesListJsonWorksOnMemory(): void
     {
         $root = dirname(__DIR__);
