@@ -781,6 +781,38 @@ final class ModuleDiscoveryTest extends TestCase
         self::assertSame([SecondaryCustomModule::NAME], self::moduleNames($excludingFirst));
     }
 
+    public function testComposerDiscoveryDeduplicatesCaseVariantDuplicateClassWithoutEmittingSecondEntry(): void
+    {
+        $this->writeInstalledJson([
+            'packages' => [
+                [
+                    'name' => 'acme/first',
+                    'extra' => [
+                        'phramecms' => [
+                            'modules' => [
+                                FullStackCustomModule::class,
+                            ],
+                        ],
+                    ],
+                ],
+                [
+                    'name' => 'acme/second',
+                    'extra' => [
+                        'phramecms' => [
+                            'modules' => [
+                                strtolower(FullStackCustomModule::class),
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+        ]);
+
+        $discovered = ModuleDiscovery::discoverComposerModules($this->tempDir . '/vendor/composer/installed.json');
+        self::assertCount(1, $discovered);
+        self::assertSame([FullStackCustomModule::NAME], self::moduleNames($discovered));
+    }
+
     private function writeConfigModules(string $phpSource): void
     {
         $dir = $this->tempDir . '/config';

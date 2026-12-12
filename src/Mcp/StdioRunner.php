@@ -139,15 +139,13 @@ final readonly class StdioRunner
         if ($errorStream !== null) {
             fwrite($errorStream, $line);
             fflush($errorStream);
-
-            return;
-        }
-
-        $stderr = fopen('php://stderr', 'wb');
-        if ($stderr !== false) {
-            fwrite($stderr, $line);
-            fflush($stderr);
-            fclose($stderr);
+        } else {
+            $stderr = fopen('php://stderr', 'wb');
+            if ($stderr !== false) {
+                fwrite($stderr, $line);
+                fflush($stderr);
+                fclose($stderr);
+            }
         }
     }
 }

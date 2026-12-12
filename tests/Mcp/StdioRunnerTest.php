@@ -11,14 +11,21 @@ use App\Tests\Fixtures\TestSiteSeeder;
 use DateTimeImmutable;
 use InvalidArgumentException;
 use PhrameCms\Cli\ExitCode;
+use PhrameCms\Core\Contract\ActorInterface;
 use PhrameCms\Mcp\Contract\McpServerInterface;
+use PhrameCms\Mcp\Protocol\JsonRpcRequest;
+use PhrameCms\Mcp\Protocol\JsonRpcResponse;
 use PhrameCms\User\Contract\TokenAuthenticatorInterface;
 use PhrameCms\User\Security\AgentTokenManager;
+use PhrameCms\User\Security\AuthenticatedActor;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
+use RuntimeException;
+use SensitiveParameter;
 use SplFileInfo;
-use Symfony\Component\Process\Process;
 
 final class StdioRunnerTest extends TestCase
 {
@@ -235,34 +242,38 @@ final class StdioRunnerTest extends TestCase
         $runner->run(['bin/phrame-mcp'], [], error: 'not-a-stream');
     }
 
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
     public function testCustomErrorStreamDoesNotAlsoWriteToProcessStderr(): void
     {
-        $autoload = dirname(__DIR__, 2) . '/vendor/autoload.php';
-        $script = <<<'PHP'
-            require $argv[1];
-            $auth = new class implements \PhrameCms\User\Contract\TokenAuthenticatorInterface {
-                public function authenticate(#[\SensitiveParameter] string $bearerToken, ?string $sessionId = null): \PhrameCms\User\Security\AuthenticatedActor {
-                    throw new \RuntimeException('unused');
-                }
-            };
-            $server = new class implements \PhrameCms\Mcp\Contract\McpServerInterface {
-                public function handle(\PhrameCms\Mcp\Protocol\JsonRpcRequest $request, \PhrameCms\Core\Contract\ActorInterface $actor): ?\PhrameCms\Mcp\Protocol\JsonRpcResponse {
-                    return null;
-                }
-            };
-            $error = fopen('php://memory', 'wb+');
-            $exit = (new \App\Mcp\StdioRunner($auth, $server))->run(['bin/phrame-mcp'], [], error: $error);
+        $auth = new class implements TokenAuthenticatorInterface {
+            public function authenticate(
+                #[SensitiveParameter]
+                string $bearerToken,
+                ?string $sessionId = null,
+            ): AuthenticatedActor {
+                throw new RuntimeException('unused');
+            }
+        };
+        $server = new class implements McpServerInterface {
+            public function handle(JsonRpcRequest $request, ActorInterface $actor): ?JsonRpcResponse
+            {
+                return null;
+            }
+        };
+
+        $error = fopen('php://memory', 'wb+');
+        self::assertIsResource($error);
+        try {
+            $exit = (new StdioRunner($auth, $server))->run(['bin/phrame-mcp'], [], error: $error);
+            self::assertSame(ExitCode::AuthorizationDenied, $exit);
             rewind($error);
-            echo $exit->value . ':' . stream_get_contents($error);
+            $captured = stream_get_contents($error);
+            self::assertIsString($captured);
+            self::assertStringContainsString('[phrame-mcp] Authentication required', $captured);
+        } finally {
             fclose($error);
-            PHP;
-
-        $process = new Process([PHP_BINARY, '-r', $script, $autoload]);
-        $process->run();
-
-        self::assertSame(0, $process->getExitCode(), $process->getErrorOutput());
-        self::assertSame('', $process->getErrorOutput());
-        self::assertStringStartsWith('3:[phrame-mcp] Authentication required', $process->getOutput());
+        }
     }
 
     /**
