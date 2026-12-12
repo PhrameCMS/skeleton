@@ -209,6 +209,10 @@ final class DevEnvironmentTest extends TestCase
 
         self::assertIsArray($defaultServices['nginx'] ?? null);
         self::assertSame(
+            ['${PHRAME_HTTP_BIND:-127.0.0.1}:${PHRAME_HTTP_PORT:-8080}:80'],
+            $defaultServices['nginx']['ports'] ?? null,
+        );
+        self::assertSame(
             ['..:/app:ro', './nginx/default.conf:/etc/nginx/conf.d/default.conf:ro'],
             $defaultServices['nginx']['volumes'] ?? null,
         );
@@ -254,6 +258,20 @@ final class DevEnvironmentTest extends TestCase
         self::assertStringContainsString('fastcgi_param HTTP_AUTHORIZATION $http_authorization if_not_empty;', $nginxConf);
         self::assertStringContainsString('location ~ /\.(?!well-known(?:/|$)) {', $nginxConf);
         self::assertStringContainsString('deny all;', $nginxConf);
+        self::assertMatchesRegularExpression('/location\s+~\*\s+\\\\\.php\$\s*\{\s*return\s+404;\s*\}/', $nginxConf);
+
+        // Verify the case-insensitive PHP deny rule matches mixed/uppercase .PHP extensions too.
+        self::assertSame(1, preg_match('/location\s+~\*\s+(\S+)\s*\{/', $nginxConf, $phpMatches));
+        $phpPattern = $phpMatches[1] ?? '';
+        self::assertNotSame('', $phpPattern);
+        $phpDenyRegex = '#' . $phpPattern . '#i';
+        foreach (['/other.php', '/index.PHP', '/nested/script.PhP'] as $blockedPhpPath) {
+            self::assertSame(
+                1,
+                preg_match($phpDenyRegex, $blockedPhpPath),
+                sprintf('Expected Nginx case-insensitive PHP deny rule to match "%s".', $blockedPhpPath),
+            );
+        }
 
         // Verify the Nginx dotfile deny regex blocks hidden files (including dotfiles under /.well-known/)
         // while allowing /.well-known/ discovery endpoints through to the application.
