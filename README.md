@@ -217,7 +217,7 @@ Grant `proposal.create`, `proposal.read`, and only the specific `propose.*` scop
 
 Connect the token over Stdio (`./bin/phrame-mcp`) or Streamable HTTP (`POST /mcp`):
 
-- Call the `proposal.create` tool with the target operation, input payload, and a human-readable `reason` (PhrameCMS validates and dry-runs the change to generate a canonical diff and optimistic-concurrency `beforeHash`).
+- Call the `proposal_create` tool with the target operation, input payload, and a human-readable `reason` (PhrameCMS validates and dry-runs the change to generate a canonical diff and optimistic-concurrency `beforeHash`).
 - Read `phrame://proposals/pending` to inspect queued changes awaiting review, or `phrame://proposals/recent` to see approval outcomes and any human `review_note` feedback on rejected proposals.
 
 ### 3. Review, approve, or reject in `/admin/proposals`
@@ -271,6 +271,36 @@ Once registered, switch the active theme and brand name either:
 ```
 
 Then apply it cleanly via `./bin/phrame op:run config.import --scopes=config.import`.
+
+---
+
+## Public Site Theming & Forms (`ThemeModule` & `FormModule`)
+
+PhrameCMS wires both `ThemeModule` and `FormModule` out of the box while remaining **headless by default**: until you register a public site theme (`SiteThemeInterface`), zero `/theme/assets/*` routes are mounted and `GET /` serves the starter `WelcomeController` (which any custom module can override via `RouteProviderInterface`).
+
+### 1. Registering & Activating a Public Site Theme (`SiteThemeInterface`)
+
+Register a service implementing `PhrameCms\Theme\Contract\SiteThemeInterface` tagged with `SiteThemeInterface::SERVICE_TAG` (`phrame.site_theme`) in a project module (`modules/`) or Composer theme package (`extra.phramecms.modules`). Render public HTML pages in custom controllers through `PhrameCms\Theme\Contract\HtmlResponderInterface` (keeping Twig encapsulated inside `phramecms/theme`).
+
+Activate the theme and configure the site name either in `/admin/appearance` or in Git-tracked `config/sync/site.settings.json`:
+
+```json
+{
+  "site_name": "Acme Site",
+  "theme": "acme_starter"
+}
+```
+
+Apply config changes via `./bin/phrame op:run config.import --scopes=config.import`.
+
+### 2. Project-Level Site Overrides (`templates/site/` & `assets/site/`)
+
+- **Templates (`templates/site/`)**: Auto-detected on boot (or configured via `PHRAME_SITE_TEMPLATES_DIR`). Overrides active theme templates and module namespaces registered via `phrame.site_template_namespace` (under `templates/site/modules/<namespace>/`).
+- **Static assets (`assets/site/`)**: Auto-detected on boot (or configured via `PHRAME_SITE_ASSETS_DIR`). Overrides theme assets served at `/theme/assets/<filename>` while module assets tagged `phrame.site_asset_provider` are served at `/theme/assets/ext/{namespace}/{file}`.
+
+### 3. Schema-Driven Public Forms (`FormModule`)
+
+`FormModule` provides `FormProcessor`, `SchemaFormMapper`, and bundled `@form` Twig partials so public site controllers can render, validate, and process entity/operation forms without hand-wiring HTML inputs. Custom field widgets implementing `PhrameCms\Form\Contract\FieldFormWidgetInterface` and tagged `phrame.field_widget` are shared seamlessly across public site forms and `/admin/content/...`.
 
 ---
 
@@ -414,7 +444,7 @@ Process environment variables always take precedence over values in `.env`.
 
 ## Production Deployment Checklist
 
-- **Web root isolation**: Point your web server document root strictly to `public/` (never expose the project root, `.env`, `var/`, `vendor/`, or `config/`). Deny dotfiles (`location ~ /\. { deny all; }`).
+- **Web root isolation**: Point your web server document root strictly to `public/` (never expose the project root, `.env`, `var/`, `vendor/`, or `config/`). Deny dotfiles while allowing `/.well-known/` discovery/ACME paths (`location ~ /\.(?!well-known(?:/|$)) { deny all; }`).
 - **Disable debug diagnostics**: Keep `PHRAME_DEBUG=0` in production so internal 500 errors return safe RFC 9457 Problem Details without stack traces.
 - **Secure Admin UI cookies over HTTPS**: Set `PHRAME_ADMIN_SECURE_COOKIE=1` in HTTPS production deployments (especially behind TLS-terminating reverse proxies) so `/admin` session cookies always carry the `Secure` attribute.
 - **Multi-worker database**: Use PostgreSQL (`pgsql://...`) or MySQL/MariaDB (`mysql://...`) via `PHRAME_DSN` for concurrent multi-worker deployments instead of local SQLite.
