@@ -19,7 +19,7 @@ services:
   nginx:
     image: nginx:1.27-alpine
     ports:
-      - "${PHRAME_HTTP_PORT:-8080}:80"
+      - "${PHRAME_HTTP_BIND:-127.0.0.1}:${PHRAME_HTTP_PORT:-8080}:80"
     volumes:
       - ..:/app:ro
       - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
