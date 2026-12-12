@@ -14,6 +14,8 @@ use PhrameCms\Cli\ExitCode;
 use PhrameCms\Cli\Input\CliInput;
 use PhrameCms\Cli\Output\CliOutputInterface;
 use PhrameCms\Core\Operation\OperationBus;
+use PhrameCms\Core\Security\ActorType;
+use PhrameCms\User\Contract\AuditRepositoryInterface;
 use PhrameCms\User\Contract\SessionAuthenticatorInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
 use PhrameCms\User\Exception\TokenRevokedException;
@@ -74,6 +76,12 @@ final class UserPasswordCommandTest extends TestCase
         self::assertStringContainsString('Password updated for user "admin".', $stdout);
         self::assertStringContainsString('Sessions revoked', $stdout);
         self::assertStringNotContainsString($newPassword, $stdout);
+
+        // Audit record captures the trusted CLI human actor identity
+        $auditRecords = $env['audit']->recent(limit: 1, operation: 'user.set_password');
+        self::assertCount(1, $auditRecords);
+        self::assertSame('cli', $auditRecords[0]->actorId);
+        self::assertSame(ActorType::Human, $auditRecords[0]->actorType);
 
         // New password works; prior session was revoked
         $env['sessions']->loginWithPassword('admin', $newPassword);
@@ -302,6 +310,7 @@ final class UserPasswordCommandTest extends TestCase
      *     bus: OperationBus,
      *     users: UserRepositoryInterface,
      *     sessions: SessionAuthenticatorInterface,
+     *     audit: AuditRepositoryInterface,
      * }
      */
     private function bootInstalledSite(): array
@@ -318,17 +327,20 @@ final class UserPasswordCommandTest extends TestCase
         $bus = $container->get(OperationBus::class);
         $users = $container->get(UserRepositoryInterface::class);
         $sessions = $container->get(SessionAuthenticatorInterface::class);
+        $audit = $container->get(AuditRepositoryInterface::class);
 
         self::assertInstanceOf(CliApplication::class, $cli);
         self::assertInstanceOf(OperationBus::class, $bus);
         self::assertInstanceOf(UserRepositoryInterface::class, $users);
         self::assertInstanceOf(SessionAuthenticatorInterface::class, $sessions);
+        self::assertInstanceOf(AuditRepositoryInterface::class, $audit);
 
         return [
             'cli' => $cli,
             'bus' => $bus,
             'users' => $users,
             'sessions' => $sessions,
+            'audit' => $audit,
         ];
     }
 
