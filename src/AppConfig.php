@@ -5,6 +5,10 @@ declare(strict_types=1);
 namespace App;
 
 use InvalidArgumentException;
+use Monolog\Level;
+use PhrameCms\Logging\Config\LogFormat;
+use PhrameCms\Logging\Config\LoggingConfig;
+use PhrameCms\Logging\Config\LogSink;
 use SensitiveParameter;
 
 /**
@@ -15,7 +19,11 @@ final readonly class AppConfig
     public const int DEFAULT_MCP_AUDIT_LIMIT = 100;
     public const int DEFAULT_HTTP_PORT = 8080;
 
+    /** @var list<LogSink> */
+    public const array DEFAULT_LOG_SINKS = [LogSink::Stderr, LogSink::File];
+
     public ?string $baseUrl;
+    public LoggingConfig $logging;
 
     public function __construct(
         public string $projectRoot,
@@ -32,6 +40,7 @@ final readonly class AppConfig
         public int $httpPort = self::DEFAULT_HTTP_PORT,
         public ?string $siteTemplatesDir = null,
         public ?string $siteAssetsDir = null,
+        ?LoggingConfig $logging = null,
     ) {
         if (trim($this->projectRoot) === '') {
             throw new InvalidArgumentException('Project root path cannot be empty.');
@@ -76,6 +85,30 @@ final readonly class AppConfig
         }
 
         $this->baseUrl = $baseUrl !== null ? self::normalizeBaseUrl($baseUrl) : null;
+
+        $normalizedRoot = self::normalizeRoot($this->projectRoot);
+        $pathPrefix = $normalizedRoot === '/' ? '' : $normalizedRoot;
+        $publicDir = $pathPrefix . '/public';
+
+        $this->logging = $logging ?? new LoggingConfig(
+            sinks: self::DEFAULT_LOG_SINKS,
+            level: $this->debug ? Level::Debug : Level::Info,
+            format: LogFormat::Auto,
+            debug: $this->debug,
+            logDir: $pathPrefix . '/var/log',
+            maxFiles: LoggingConfig::DEFAULT_MAX_FILES,
+            fingersCrossed: false,
+            dbLevel: Level::Warning,
+            dbMaxRows: LoggingConfig::DEFAULT_DB_MAX_ROWS,
+            registerErrorHandlers: true,
+            publicDir: $publicDir,
+        );
+        self::assertLogDirOutsidePublic($this->logging, $publicDir);
+    }
+
+    public function loggingConfig(): LoggingConfig
+    {
+        return $this->logging;
     }
 
     public function resolvedBaseUrl(): string
@@ -161,6 +194,8 @@ final readonly class AppConfig
             $httpPort = $parsedPort;
         }
 
+        $logging = self::parseLoggingConfig($env, $normalizedRoot, $pathPrefix, $debug);
+
         return new self(
             projectRoot: $normalizedRoot,
             dsn: $dsn,
@@ -175,6 +210,7 @@ final readonly class AppConfig
             httpPort: $httpPort,
             siteTemplatesDir: $siteTemplatesDir,
             siteAssetsDir: $siteAssetsDir,
+            logging: $logging,
         );
     }
 
@@ -283,5 +319,146 @@ final readonly class AppConfig
         }
 
         return $default;
+    }
+
+    /**
+     * @param array<string, string> $env
+     */
+    private static function parseLoggingConfig(
+        #[SensitiveParameter]
+        array $env,
+        string $normalizedRoot,
+        string $pathPrefix,
+        bool $debug,
+    ): LoggingConfig {
+        $rawSinks = isset($env['PHRAME_LOG_SINKS']) ? trim($env['PHRAME_LOG_SINKS']) : '';
+        $sinks = $rawSinks !== '' ? LoggingConfig::parseSinks($rawSinks) : self::DEFAULT_LOG_SINKS;
+
+        $rawLevel = isset($env['PHRAME_LOG_LEVEL']) ? trim($env['PHRAME_LOG_LEVEL']) : '';
+        $level = $rawLevel !== ''
+            ? LoggingConfig::parseLevel($rawLevel)
+            : ($debug ? Level::Debug : Level::Info);
+
+        $rawFormat = isset($env['PHRAME_LOG_FORMAT']) ? trim($env['PHRAME_LOG_FORMAT']) : '';
+        $format = $rawFormat !== '' ? LoggingConfig::parseFormat($rawFormat) : LogFormat::Auto;
+
+        $rawLogDir = isset($env['PHRAME_LOG_DIR']) ? trim($env['PHRAME_LOG_DIR']) : '';
+        $logDir = $rawLogDir !== ''
+            ? self::resolveDirectoryPath($rawLogDir, $normalizedRoot)
+            : $pathPrefix . '/var/log';
+
+        $maxFiles = self::parseIntRange(
+            $env['PHRAME_LOG_MAX_FILES'] ?? null,
+            'PHRAME_LOG_MAX_FILES',
+            LoggingConfig::DEFAULT_MAX_FILES,
+            LoggingConfig::MIN_MAX_FILES,
+            LoggingConfig::MAX_MAX_FILES,
+        );
+
+        $fingersCrossed = self::parseBool($env['PHRAME_LOG_FINGERS_CROSSED'] ?? null);
+
+        $rawDbLevel = isset($env['PHRAME_LOG_DB_LEVEL']) ? trim($env['PHRAME_LOG_DB_LEVEL']) : '';
+        $dbLevel = $rawDbLevel !== '' ? LoggingConfig::parseLevel($rawDbLevel) : Level::Warning;
+
+        $dbMaxRows = self::parseIntRange(
+            $env['PHRAME_LOG_DB_MAX_ROWS'] ?? null,
+            'PHRAME_LOG_DB_MAX_ROWS',
+            LoggingConfig::DEFAULT_DB_MAX_ROWS,
+            LoggingConfig::MIN_DB_MAX_ROWS,
+            LoggingConfig::MAX_DB_MAX_ROWS,
+        );
+
+        $registerErrorHandlers = self::parseBool($env['PHRAME_LOG_REGISTER_ERROR_HANDLERS'] ?? null, default: true);
+
+        return new LoggingConfig(
+            sinks: $sinks,
+            level: $level,
+            format: $format,
+            debug: $debug,
+            logDir: $logDir,
+            maxFiles: $maxFiles,
+            fingersCrossed: $fingersCrossed,
+            dbLevel: $dbLevel,
+            dbMaxRows: $dbMaxRows,
+            registerErrorHandlers: $registerErrorHandlers,
+            publicDir: $pathPrefix . '/public',
+        );
+    }
+
+    private static function parseIntRange(
+        ?string $rawValue,
+        string $envName,
+        int $default,
+        int $min,
+        int $max,
+    ): int {
+        if ($rawValue === null || trim($rawValue) === '') {
+            return $default;
+        }
+
+        $trimmed = trim($rawValue);
+        $parsed = filter_var($trimmed, FILTER_VALIDATE_INT);
+        if ($parsed === false || $parsed < $min || $parsed > $max) {
+            throw new InvalidArgumentException(sprintf(
+                'Invalid %s value "%s"; expected an integer between %d and %d.',
+                $envName,
+                $trimmed,
+                $min,
+                $max,
+            ));
+        }
+
+        return $parsed;
+    }
+
+    private static function assertLogDirOutsidePublic(LoggingConfig $logging, string $publicDir): void
+    {
+        if ($logging->logDir === null) {
+            return;
+        }
+
+        // Re-run LoggingConfig normalization and public-webroot checks on symlink-resolved paths.
+        new LoggingConfig(
+            sinks: [LogSink::Null],
+            logDir: self::resolvePathThroughSymlinks($logging->logDir),
+            publicDir: self::resolvePathThroughSymlinks($publicDir),
+        );
+    }
+
+    private static function resolvePathThroughSymlinks(string $path): string
+    {
+        $real = realpath($path);
+        if ($real !== false) {
+            return $real;
+        }
+
+        $probe = $path;
+        $suffix = [];
+
+        while (($parent = dirname($probe)) !== $probe) {
+            if (is_link($probe)) {
+                $linkTarget = readlink($probe);
+                if ($linkTarget !== false) {
+                    $baseDir = realpath($parent) ?: $parent;
+                    $resolvedTarget = SqliteDsn::isAbsolutePath($linkTarget)
+                        ? $linkTarget
+                        : SqliteDsn::joinRelativePath($baseDir, $linkTarget);
+
+                    return $suffix === []
+                        ? $resolvedTarget
+                        : rtrim($resolvedTarget, '/') . '/' . implode('/', array_reverse($suffix));
+                }
+            }
+
+            $suffix[] = basename($probe);
+            $probe = $parent;
+
+            $realParent = realpath($probe);
+            if ($realParent !== false) {
+                return rtrim($realParent, '/') . '/' . implode('/', array_reverse($suffix));
+            }
+        }
+
+        return $path;
     }
 }

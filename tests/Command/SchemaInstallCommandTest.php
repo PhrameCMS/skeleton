@@ -15,6 +15,8 @@ use PhrameCms\Cli\Output\CliOutputInterface;
 use PhrameCms\Database\Contract\ConnectionInterface;
 use PhrameCms\Database\Contract\SchemaInstallerInterface;
 use PhrameCms\Database\Schema\SchemaInstallRunner;
+use PhrameCms\Logging\Config\LoggingConfig;
+use PhrameCms\Logging\Config\LogSink;
 use PhrameCms\User\Contract\AgentTokenRepositoryInterface;
 use PhrameCms\User\Contract\RoleRepositoryInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
@@ -64,6 +66,7 @@ final class SchemaInstallCommandTest extends TestCase
                 projectRoot: $this->tempDir,
                 dsn: 'memory://',
                 configSyncDir: $this->tempDir . '/config/sync',
+                logging: new LoggingConfig(sinks: [LogSink::Null], registerErrorHandlers: false),
             ),
             extraModules: [new FullStackCustomModule()],
         );
@@ -134,6 +137,7 @@ final class SchemaInstallCommandTest extends TestCase
             projectRoot: $this->tempDir,
             dsn: $dsn,
             configSyncDir: $this->tempDir . '/config/sync',
+            logging: new LoggingConfig(sinks: [LogSink::Null], registerErrorHandlers: false),
         );
 
         // 1. Initial site:install without custom module

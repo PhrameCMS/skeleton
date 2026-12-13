@@ -15,6 +15,8 @@ use PhrameCms\Cli\Input\CliInput;
 use PhrameCms\Cli\Output\CliOutputInterface;
 use PhrameCms\Core\Operation\OperationBus;
 use PhrameCms\Core\Security\ActorType;
+use PhrameCms\Logging\Config\LoggingConfig;
+use PhrameCms\Logging\Config\LogSink;
 use PhrameCms\User\Contract\AuditRepositoryInterface;
 use PhrameCms\User\Contract\SessionAuthenticatorInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
@@ -319,6 +321,7 @@ final class UserPasswordCommandTest extends TestCase
             projectRoot: $this->tempDir,
             dsn: 'memory://',
             configSyncDir: $this->tempDir . '/config/sync',
+            logging: new LoggingConfig(sinks: [LogSink::Null], registerErrorHandlers: false),
         ));
         $container = $kernel->container();
         TestSiteSeeder::seed($container);

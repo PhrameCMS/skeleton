@@ -1,5 +1,6 @@
 /vendor
 /var
+/var/log/
 .env
 .env.local
 .phpunit.cache

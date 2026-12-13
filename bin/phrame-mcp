@@ -8,6 +8,8 @@ use App\AppConfig;
 use App\EnvLoader;
 use App\Mcp\StdioRunner;
 use PhrameCms\Cli\ExitCode;
+use PhrameCms\Core\Contract\LogContextStoreInterface;
+use PhrameCms\Core\Contract\LoggerChannelFactoryInterface;
 use PhrameCms\Mcp\Contract\McpServerInterface;
 use PhrameCms\User\Contract\TokenAuthenticatorInterface;
 
@@ -45,7 +47,19 @@ $exitCode = (static function (): int {
             $argv = ['bin/phrame-mcp'];
         }
 
-        return (new StdioRunner($authenticator, $server))->run($argv, $env)->value;
+        $loggerFactory = $container->has(LoggerChannelFactoryInterface::class)
+            ? $container->get(LoggerChannelFactoryInterface::class)
+            : null;
+        $logContext = $container->has(LogContextStoreInterface::class)
+            ? $container->get(LogContextStoreInterface::class)
+            : null;
+
+        return (new StdioRunner(
+            authenticator: $authenticator,
+            server: $server,
+            loggerFactory: $loggerFactory instanceof LoggerChannelFactoryInterface ? $loggerFactory : null,
+            logContext: $logContext instanceof LogContextStoreInterface ? $logContext : null,
+        ))->run($argv, $env)->value;
     } catch (Throwable $e) {
         $message = $e->getMessage() !== '' ? $e->getMessage() : $e::class;
         $stderr = fopen('php://stderr', 'wb');

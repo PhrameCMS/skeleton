@@ -6,6 +6,8 @@ namespace App\Mcp;
 
 use InvalidArgumentException;
 use PhrameCms\Cli\ExitCode;
+use PhrameCms\Core\Contract\LogContextStoreInterface;
+use PhrameCms\Core\Contract\LoggerChannelFactoryInterface;
 use PhrameCms\Mcp\Contract\McpServerInterface;
 use PhrameCms\Mcp\Transport\StdioTransport;
 use PhrameCms\User\Contract\TokenAuthenticatorInterface;
@@ -26,6 +28,8 @@ final readonly class StdioRunner
     public function __construct(
         private TokenAuthenticatorInterface $authenticator,
         private McpServerInterface $server,
+        private ?LoggerChannelFactoryInterface $loggerFactory = null,
+        private ?LogContextStoreInterface $logContext = null,
     ) {}
 
     /**
@@ -69,6 +73,8 @@ final readonly class StdioRunner
             input: $input,
             output: $output,
             error: $error,
+            loggerFactory: $this->loggerFactory,
+            logContext: $this->logContext,
         );
         $transport->run($actor);
 
