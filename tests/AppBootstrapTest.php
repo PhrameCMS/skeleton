@@ -8,6 +8,7 @@ use App\AppBootstrap;
 use App\AppConfig;
 use App\AppModule;
 use App\Tests\Fixtures\FullStackCustomModule;
+use Monolog\Logger;
 use Nyholm\Psr7\ServerRequest;
 use PhrameCms\Admin\AdminModule;
 use PhrameCms\Admin\Http\AdminResponder;
@@ -20,11 +21,17 @@ use PhrameCms\Config\Storage\DatabaseConfigStorage;
 use PhrameCms\Config\Storage\DatabaseSnapshotStore;
 use PhrameCms\Config\Storage\FileConfigStorage;
 use PhrameCms\Core\Contract\ContainerBuilderInterface;
+use PhrameCms\Core\Contract\LoggerChannelFactoryInterface;
 use PhrameCms\Core\Contract\ModuleInterface;
 use PhrameCms\Core\Operation\OperationBus;
 use PhrameCms\Core\Operation\OperationRegistry;
 use PhrameCms\Database\Contract\ConnectionInterface;
 use PhrameCms\Form\FormProcessor;
+use PhrameCms\Logging\Config\LoggingConfig;
+use PhrameCms\Logging\Config\LogSink;
+use PhrameCms\Logging\Error\PhpErrorHandler;
+use PhrameCms\Logging\LoggingModule;
+use PhrameCms\Logging\MonologChannelFactory;
 use PhrameCms\Mcp\Contract\McpServerInterface;
 use PhrameCms\Mcp\Protocol\JsonRpcRequest;
 use PhrameCms\Proposal\Contract\ProposalRepositoryInterface;
@@ -41,6 +48,7 @@ use PhrameCms\User\Http\SessionCookie;
 use PHPUnit\Framework\TestCase;
 use Psr\Container\ContainerInterface;
 use Psr\Http\Message\ResponseInterface;
+use Psr\Log\LoggerInterface;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use ReflectionMethod;
@@ -90,6 +98,7 @@ final class AppBootstrapTest extends TestCase
             configSyncDir: $this->tempDir . '/config/sync',
             debug: true,
             mcpAuditDefaultLimit: 75,
+            logging: self::testLogging(),
         );
 
         $kernel = AppBootstrap::boot($config);
@@ -101,8 +110,10 @@ final class AppBootstrapTest extends TestCase
             $kernel->modules(),
         );
 
-        self::assertCount(13, $moduleNames);
+        self::assertCount(14, $moduleNames);
+        self::assertSame(LoggingModule::NAME, $moduleNames[0]);
         foreach ([
+            'phrame.logging',
             'phrame.database',
             'phrame.config',
             'phrame.routing',
@@ -121,6 +132,7 @@ final class AppBootstrapTest extends TestCase
         }
 
         $container = $kernel->container();
+        self::assertInstanceOf(MonologChannelFactory::class, $container->get(LoggerChannelFactoryInterface::class));
         self::assertInstanceOf(HttpKernel::class, $container->get(HttpKernel::class));
         self::assertInstanceOf(CliApplication::class, $container->get(CliApplication::class));
         self::assertInstanceOf(OperationBus::class, $container->get(OperationBus::class));
@@ -173,11 +185,15 @@ final class AppBootstrapTest extends TestCase
             public function boot(ContainerInterface $container): void {}
         };
 
-        $config = AppConfig::fromEnvironment($this->tempDir, ['PHRAME_DSN' => 'memory://']);
+        $config = AppConfig::fromEnvironment($this->tempDir, [
+            'PHRAME_DSN' => 'memory://',
+            'PHRAME_LOG_SINKS' => 'null',
+            'PHRAME_LOG_REGISTER_ERROR_HANDLERS' => '0',
+        ]);
         $kernel = AppBootstrap::boot($config, [$extraModule]);
 
         self::assertSame('registered', $kernel->container()->get('app.test_marker'));
-        self::assertCount(14, $kernel->modules());
+        self::assertCount(15, $kernel->modules());
     }
 
     public function testProposalModuleIsWiredOutOfTheBoxForOperationsAdminAndMcp(): void
@@ -187,6 +203,7 @@ final class AppBootstrapTest extends TestCase
             dsn: 'memory://',
             configSyncDir: $this->tempDir . '/config/sync',
             debug: false,
+            logging: self::testLogging(),
         ));
         $container = $kernel->container();
 
@@ -369,6 +386,7 @@ final class AppBootstrapTest extends TestCase
             configSyncDir: $this->tempDir . '/config/sync',
             debug: false,
             adminSecureCookie: false,
+            logging: self::testLogging(),
         ));
         $container = $kernel->container();
         $cli = $container->get(CliApplication::class);
@@ -443,6 +461,7 @@ final class AppBootstrapTest extends TestCase
             configSyncDir: $this->tempDir . '/config/sync',
             debug: false,
             adminSecureCookie: true,
+            logging: self::testLogging(),
         ));
         $secureContainer = $secureKernel->container();
         $secureCli = $secureContainer->get(CliApplication::class);
@@ -484,7 +503,11 @@ final class AppBootstrapTest extends TestCase
             ":root { --admin-primary: #e11d48; }\n/* project-css-override */\n",
         );
 
-        $config = AppConfig::fromEnvironment($this->tempDir, ['PHRAME_DSN' => 'memory://']);
+        $config = AppConfig::fromEnvironment($this->tempDir, [
+            'PHRAME_DSN' => 'memory://',
+            'PHRAME_LOG_SINKS' => 'null',
+            'PHRAME_LOG_REGISTER_ERROR_HANDLERS' => '0',
+        ]);
         self::assertSame($templatesOverrideDir, $config->adminTemplatesDir);
         self::assertSame($assetsOverrideDir, $config->adminAssetsDir);
 
@@ -551,7 +574,11 @@ final class AppBootstrapTest extends TestCase
         self::assertDirectoryDoesNotExist($this->tempDir . '/templates/admin');
         self::assertDirectoryDoesNotExist($this->tempDir . '/assets/admin');
 
-        $config = AppConfig::fromEnvironment($this->tempDir, ['PHRAME_DSN' => 'memory://']);
+        $config = AppConfig::fromEnvironment($this->tempDir, [
+            'PHRAME_DSN' => 'memory://',
+            'PHRAME_LOG_SINKS' => 'null',
+            'PHRAME_LOG_REGISTER_ERROR_HANDLERS' => '0',
+        ]);
         self::assertNull($config->adminTemplatesDir);
         self::assertNull($config->adminAssetsDir);
 
@@ -582,6 +609,7 @@ final class AppBootstrapTest extends TestCase
             projectRoot: $this->tempDir,
             dsn: 'sqlite:' . $nestedDbPath,
             configSyncDir: $this->tempDir . '/config/sync',
+            logging: self::testLogging(),
         );
 
         self::assertDirectoryDoesNotExist(dirname($nestedDbPath));
@@ -604,6 +632,7 @@ final class AppBootstrapTest extends TestCase
             projectRoot: $this->tempDir,
             dsn: 'sqlite::memory:',
             configSyncDir: $this->tempDir . '/config/sync',
+            logging: self::testLogging(),
         );
 
         $kernel = AppBootstrap::boot($config);
@@ -629,6 +658,8 @@ final class AppBootstrapTest extends TestCase
                 'PHRAME_ADMIN_ASSETS_DIR' => 'assets/admin',
                 'PHRAME_SITE_TEMPLATES_DIR' => 'templates/site',
                 'PHRAME_SITE_ASSETS_DIR' => 'assets/site',
+                'PHRAME_LOG_SINKS' => 'null',
+                'PHRAME_LOG_REGISTER_ERROR_HANDLERS' => '0',
             ]);
 
             $expectedDbPath = $this->tempDir . '/var/phrame.sqlite';
@@ -662,6 +693,8 @@ final class AppBootstrapTest extends TestCase
 
         $config = AppConfig::fromEnvironment($this->tempDir, [
             'PHRAME_DSN' => 'sqlite:var/my%20dir/phrame.sqlite',
+            'PHRAME_LOG_SINKS' => 'null',
+            'PHRAME_LOG_REGISTER_ERROR_HANDLERS' => '0',
         ]);
 
         self::assertSame('sqlite:' . $this->tempDir . '/var/my%20dir/phrame.sqlite', $config->dsn);
@@ -683,6 +716,7 @@ final class AppBootstrapTest extends TestCase
             projectRoot: $this->tempDir,
             dsn: 'sqlite:' . $blockingFile . '/phrame.sqlite',
             configSyncDir: $this->tempDir . '/config/sync',
+            logging: self::testLogging(),
         );
 
         $previousHandler = set_error_handler(static fn(): bool => true);
@@ -718,11 +752,15 @@ final class AppBootstrapTest extends TestCase
             sprintf("<?php\n\ndeclare(strict_types=1);\n\nreturn [new \\%s('from-config')];\n", FullStackCustomModule::class),
         );
 
-        $config = AppConfig::fromEnvironment($this->tempDir, ['PHRAME_DSN' => 'memory://']);
+        $config = AppConfig::fromEnvironment($this->tempDir, [
+            'PHRAME_DSN' => 'memory://',
+            'PHRAME_LOG_SINKS' => 'null',
+            'PHRAME_LOG_REGISTER_ERROR_HANDLERS' => '0',
+        ]);
         $kernel = AppBootstrap::boot($config);
         $container = $kernel->container();
 
-        self::assertCount(14, $kernel->modules());
+        self::assertCount(15, $kernel->modules());
         self::assertSame('from-config', $container->get('acme.widgets.greeting'));
 
         // CLI command + site:install custom schema registered automatically
@@ -820,20 +858,26 @@ final class AppBootstrapTest extends TestCase
         );
 
         // Enabled by default
-        $enabledConfig = AppConfig::fromEnvironment($this->tempDir, ['PHRAME_DSN' => 'memory://']);
+        $enabledConfig = AppConfig::fromEnvironment($this->tempDir, [
+            'PHRAME_DSN' => 'memory://',
+            'PHRAME_LOG_SINKS' => 'null',
+            'PHRAME_LOG_REGISTER_ERROR_HANDLERS' => '0',
+        ]);
         self::assertTrue($enabledConfig->discoverComposerModules);
         $enabledKernel = AppBootstrap::boot($enabledConfig);
-        self::assertCount(14, $enabledKernel->modules());
+        self::assertCount(15, $enabledKernel->modules());
         self::assertSame('hello', $enabledKernel->container()->get('acme.widgets.greeting'));
 
         // Disabled via PHRAME_DISCOVER_COMPOSER_MODULES=0
         $disabledConfig = AppConfig::fromEnvironment($this->tempDir, [
             'PHRAME_DSN' => 'memory://',
             'PHRAME_DISCOVER_COMPOSER_MODULES' => '0',
+            'PHRAME_LOG_SINKS' => 'null',
+            'PHRAME_LOG_REGISTER_ERROR_HANDLERS' => '0',
         ]);
         self::assertFalse($disabledConfig->discoverComposerModules);
         $disabledKernel = AppBootstrap::boot($disabledConfig);
-        self::assertCount(13, $disabledKernel->modules());
+        self::assertCount(14, $disabledKernel->modules());
         self::assertFalse($disabledKernel->container()->has('acme.widgets.greeting'));
     }
 
@@ -909,6 +953,8 @@ final class AppBootstrapTest extends TestCase
         $config = AppConfig::fromEnvironment($this->tempDir, [
             'PHRAME_DSN' => 'memory://',
             'PHRAME_DISCOVER_COMPOSER_MODULES' => '0',
+            'PHRAME_LOG_SINKS' => 'null',
+            'PHRAME_LOG_REGISTER_ERROR_HANDLERS' => '0',
         ]);
         self::assertSame($siteTemplates, $config->siteTemplatesDir);
         self::assertSame($siteAssets, $config->siteAssetsDir);
@@ -939,6 +985,124 @@ final class AppBootstrapTest extends TestCase
                 sprintf('Expected #[SensitiveParameter] on %s($dsn).', $methodName),
             );
         }
+    }
+
+    public function testLoggingModuleBootsFirstResolvesMonologFactoryAndWritesToTempFileSink(): void
+    {
+        $logDir = $this->tempDir . '/var/log';
+        $config = AppConfig::fromEnvironment($this->tempDir, [
+            'PHRAME_DSN' => 'memory://',
+            'PHRAME_LOG_SINKS' => 'file',
+            'PHRAME_LOG_DIR' => $logDir,
+            'PHRAME_LOG_LEVEL' => 'debug',
+            'PHRAME_LOG_FORMAT' => 'json',
+            'PHRAME_LOG_REGISTER_ERROR_HANDLERS' => '0',
+        ]);
+
+        $kernel = AppBootstrap::boot($config);
+        $modules = $kernel->modules();
+        self::assertNotEmpty($modules);
+        self::assertSame(LoggingModule::NAME, $modules[0]->name());
+
+        $container = $kernel->container();
+        self::assertSame($config->loggingConfig(), $container->get(LoggingConfig::class));
+
+        $factory = $container->get(LoggerChannelFactoryInterface::class);
+        self::assertInstanceOf(MonologChannelFactory::class, $factory);
+
+        $phpErrorHandler = $container->get(PhpErrorHandler::class);
+        self::assertInstanceOf(PhpErrorHandler::class, $phpErrorHandler);
+        self::assertFalse($phpErrorHandler->isRegistered());
+
+        $appLogger = $container->get(LoggerInterface::class);
+        self::assertInstanceOf(LoggerInterface::class, $appLogger);
+        $appLogger->info('Skeleton bootstrap log check', ['password' => 'do-not-leak', 'feature' => 'logging']);
+        $factory->channel('routing')->warning('Routing channel check');
+
+        $logFiles = glob($logDir . '/phrame-*.jsonl');
+        self::assertIsArray($logFiles);
+        self::assertCount(1, $logFiles);
+
+        $contents = file_get_contents($logFiles[0]);
+        self::assertIsString($contents);
+        $lines = array_values(array_filter(explode("\n", trim($contents)), static fn(string $line): bool => $line !== ''));
+        self::assertCount(2, $lines);
+
+        $first = json_decode($lines[0], true, 512, JSON_THROW_ON_ERROR);
+        self::assertIsArray($first);
+        self::assertSame('app', $first['channel'] ?? null);
+        self::assertSame('info', $first['level'] ?? null);
+        self::assertSame('Skeleton bootstrap log check', $first['message'] ?? null);
+        self::assertIsArray($first['context'] ?? null);
+        self::assertSame('[REDACTED]', $first['context']['password'] ?? null);
+        self::assertSame('logging', $first['context']['feature'] ?? null);
+
+        $second = json_decode($lines[1], true, 512, JSON_THROW_ON_ERROR);
+        self::assertIsArray($second);
+        self::assertSame('routing', $second['channel'] ?? null);
+        self::assertSame('warning', $second['level'] ?? null);
+        self::assertSame('Routing channel check', $second['message'] ?? null);
+    }
+
+    public function testLoggingModuleWiresDefaultStderrAndFileSinksAndRegistersErrorHandlerWhenEnabled(): void
+    {
+        $logDir = $this->tempDir . '/var/log';
+        $config = AppConfig::fromEnvironment($this->tempDir, [
+            'PHRAME_DSN' => 'memory://',
+            'PHRAME_LOG_DIR' => $logDir,
+        ]);
+
+        self::assertSame([LogSink::Stderr, LogSink::File], $config->loggingConfig()->sinks);
+        self::assertTrue($config->loggingConfig()->registerErrorHandlers);
+
+        $kernel = AppBootstrap::boot($config);
+        $container = $kernel->container();
+        $phpErrorHandler = $container->get(PhpErrorHandler::class);
+        self::assertInstanceOf(PhpErrorHandler::class, $phpErrorHandler);
+
+        try {
+            self::assertTrue($phpErrorHandler->isRegistered());
+
+            $factory = $container->get(LoggerChannelFactoryInterface::class);
+            self::assertInstanceOf(MonologChannelFactory::class, $factory);
+
+            $logger = $factory->channel('app');
+            self::assertInstanceOf(Logger::class, $logger);
+            self::assertCount(2, $logger->getHandlers());
+        } finally {
+            $phpErrorHandler->unregister();
+        }
+    }
+
+    public function testEnvExampleAndGitignoreDocumentLoggingDefaults(): void
+    {
+        $projectRoot = dirname(__DIR__);
+
+        $envExample = file_get_contents($projectRoot . '/.env.example');
+        self::assertIsString($envExample);
+        foreach ([
+            'PHRAME_LOG_SINKS=stderr,file',
+            'PHRAME_LOG_SINKS=stderr',
+            'PHRAME_LOG_LEVEL=',
+            'PHRAME_LOG_FORMAT=auto',
+            'PHRAME_LOG_DIR=',
+            'PHRAME_LOG_MAX_FILES=7',
+            'PHRAME_LOG_FINGERS_CROSSED=0',
+            'PHRAME_LOG_DB_LEVEL=warning',
+            'PHRAME_LOG_DB_MAX_ROWS=5000',
+            'PHRAME_LOG_REGISTER_ERROR_HANDLERS=1',
+        ] as $expectedLine) {
+            self::assertStringContainsString($expectedLine, $envExample);
+        }
+
+        $gitignore = file_get_contents($projectRoot . '/.gitignore');
+        self::assertIsString($gitignore);
+        self::assertStringContainsString('/var/log/', $gitignore);
+    }
+
+    private static function testLogging(): LoggingConfig
+    {
+        return new LoggingConfig(sinks: [LogSink::Null], registerErrorHandlers: false);
     }
 
     /**

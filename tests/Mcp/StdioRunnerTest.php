@@ -12,6 +12,10 @@ use DateTimeImmutable;
 use InvalidArgumentException;
 use PhrameCms\Cli\ExitCode;
 use PhrameCms\Core\Contract\ActorInterface;
+use PhrameCms\Core\Contract\LogContextStoreInterface;
+use PhrameCms\Core\Contract\LoggerChannelFactoryInterface;
+use PhrameCms\Logging\Config\LoggingConfig;
+use PhrameCms\Logging\Config\LogSink;
 use PhrameCms\Mcp\Contract\McpServerInterface;
 use PhrameCms\Mcp\Protocol\JsonRpcRequest;
 use PhrameCms\Mcp\Protocol\JsonRpcResponse;
@@ -276,6 +280,100 @@ final class StdioRunnerTest extends TestCase
         }
     }
 
+    public function testWiredLoggingEmitsOnlyValidJsonRpcOnStdoutAndWritesLogsToFile(): void
+    {
+        $logDir = $this->tempDir . '/var/log';
+        $kernel = AppBootstrap::boot(AppConfig::fromEnvironment($this->tempDir, [
+            'PHRAME_DSN' => 'memory://',
+            'PHRAME_LOG_SINKS' => 'file',
+            'PHRAME_LOG_DIR' => $logDir,
+            'PHRAME_LOG_LEVEL' => 'debug',
+            'PHRAME_LOG_REGISTER_ERROR_HANDLERS' => '0',
+        ]));
+        $container = $kernel->container();
+        $adminUser = TestSiteSeeder::seed($container);
+
+        $authenticator = $container->get(TokenAuthenticatorInterface::class);
+        $server = $container->get(McpServerInterface::class);
+        $tokenManager = $container->get(AgentTokenManager::class);
+        $loggerFactory = $container->get(LoggerChannelFactoryInterface::class);
+        $logContext = $container->get(LogContextStoreInterface::class);
+        self::assertInstanceOf(TokenAuthenticatorInterface::class, $authenticator);
+        self::assertInstanceOf(McpServerInterface::class, $server);
+        self::assertInstanceOf(AgentTokenManager::class, $tokenManager);
+        self::assertInstanceOf(LoggerChannelFactoryInterface::class, $loggerFactory);
+        self::assertInstanceOf(LogContextStoreInterface::class, $logContext);
+
+        $issued = $tokenManager->issue('stdio-logging-agent', ['*'], $adminUser->id);
+        $runner = new StdioRunner($authenticator, $server, $loggerFactory, $logContext);
+
+        $stdinLines = implode("\n", [
+            '{not-valid-json',
+            json_encode([
+                'jsonrpc' => '2.0',
+                'id' => 1,
+                'method' => 'initialize',
+                'params' => [],
+            ], JSON_THROW_ON_ERROR),
+            json_encode([
+                'jsonrpc' => '2.0',
+                'id' => 2,
+                'method' => 'tools/call',
+                'params' => ['name' => 'config_list', 'arguments' => []],
+            ], JSON_THROW_ON_ERROR),
+        ]) . "\n";
+
+        [$exitCode, $stdout, $stderr] = $this->invokeRunner(
+            $runner,
+            ['bin/phrame-mcp'],
+            [StdioRunner::ENV_TOKEN_KEY => $issued->plaintextToken],
+            $stdinLines,
+        );
+
+        self::assertSame(ExitCode::Ok, $exitCode);
+        self::assertStringContainsString('[phramecms-mcp]', $stderr);
+
+        $lines = array_values(array_filter(explode("\n", trim($stdout)), static fn(string $line): bool => $line !== ''));
+        self::assertCount(3, $lines);
+
+        $parseError = json_decode($lines[0], true, 512, JSON_THROW_ON_ERROR);
+        self::assertIsArray($parseError);
+        self::assertSame('2.0', $parseError['jsonrpc'] ?? null);
+        self::assertIsArray($parseError['error'] ?? null);
+
+        $initResponse = json_decode($lines[1], true, 512, JSON_THROW_ON_ERROR);
+        self::assertIsArray($initResponse);
+        self::assertSame(1, $initResponse['id'] ?? null);
+        self::assertArrayHasKey('result', $initResponse);
+
+        $callResponse = json_decode($lines[2], true, 512, JSON_THROW_ON_ERROR);
+        self::assertIsArray($callResponse);
+        self::assertSame(2, $callResponse['id'] ?? null);
+        self::assertArrayHasKey('result', $callResponse);
+
+        $logFiles = glob($logDir . '/phrame-*.jsonl');
+        self::assertIsArray($logFiles);
+        self::assertCount(1, $logFiles);
+
+        $logContents = file_get_contents($logFiles[0]);
+        self::assertIsString($logContents);
+        $logLines = array_values(array_filter(explode("\n", trim($logContents)), static fn(string $line): bool => $line !== ''));
+        self::assertNotEmpty($logLines);
+
+        $foundMalformedWarning = false;
+        foreach ($logLines as $logLine) {
+            $entry = json_decode($logLine, true, 512, JSON_THROW_ON_ERROR);
+            self::assertIsArray($entry);
+            if (($entry['channel'] ?? null) === 'mcp' && ($entry['level'] ?? null) === 'warning') {
+                self::assertSame('mcp', $entry['transport'] ?? null);
+                self::assertIsString($entry['message'] ?? null);
+                self::assertStringContainsString('malformed JSON-RPC', $entry['message']);
+                $foundMalformedWarning = true;
+            }
+        }
+        self::assertTrue($foundMalformedWarning, 'Expected JSONL log file to record malformed JSON-RPC frame warning.');
+    }
+
     /**
      * @return array{StdioRunner, AgentTokenManager, string}
      */
@@ -285,6 +383,7 @@ final class StdioRunnerTest extends TestCase
             projectRoot: $this->tempDir,
             dsn: 'memory://',
             configSyncDir: $this->tempDir . '/config/sync',
+            logging: new LoggingConfig(sinks: [LogSink::Null], registerErrorHandlers: false),
         ));
         $container = $kernel->container();
         $adminUser = TestSiteSeeder::seed($container);

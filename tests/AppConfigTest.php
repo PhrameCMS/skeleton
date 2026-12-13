@@ -7,6 +7,10 @@ namespace App\Tests;
 use App\AppConfig;
 use App\SqliteDsn;
 use InvalidArgumentException;
+use Monolog\Level;
+use PhrameCms\Logging\Config\LogFormat;
+use PhrameCms\Logging\Config\LoggingConfig;
+use PhrameCms\Logging\Config\LogSink;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use ReflectionMethod;
@@ -33,6 +37,20 @@ final class AppConfigTest extends TestCase
         self::assertNull($config->baseUrl);
         self::assertSame(8080, $config->httpPort);
         self::assertSame('http://127.0.0.1:8080', $config->resolvedBaseUrl());
+
+        $logging = $config->loggingConfig();
+        self::assertSame($config->logging, $logging);
+        self::assertSame([LogSink::Stderr, LogSink::File], $logging->sinks);
+        self::assertSame(Level::Info, $logging->level);
+        self::assertSame(LogFormat::Auto, $logging->format);
+        self::assertFalse($logging->debug);
+        self::assertSame('/srv/phrame/var/log', $logging->logDir);
+        self::assertSame('/srv/phrame/public', $logging->publicDir);
+        self::assertSame(LoggingConfig::DEFAULT_MAX_FILES, $logging->maxFiles);
+        self::assertFalse($logging->fingersCrossed);
+        self::assertSame(Level::Warning, $logging->dbLevel);
+        self::assertSame(LoggingConfig::DEFAULT_DB_MAX_ROWS, $logging->dbMaxRows);
+        self::assertTrue($logging->registerErrorHandlers);
     }
 
     public function testOverridesFromEnvironment(): void
@@ -61,6 +79,8 @@ final class AppConfigTest extends TestCase
         self::assertSame('/etc/phrame/templates/site', $config->siteTemplatesDir);
         self::assertSame('/etc/phrame/assets/site', $config->siteAssetsDir);
         self::assertFalse($config->discoverComposerModules);
+        self::assertSame(Level::Debug, $config->loggingConfig()->level);
+        self::assertTrue($config->loggingConfig()->debug);
 
         $withBaseUrl = AppConfig::fromEnvironment('/srv/phrame', [
             'PHRAME_BASE_URL' => ' https://cms.example.com/ ',
@@ -92,6 +112,15 @@ final class AppConfigTest extends TestCase
             'PHRAME_DISCOVER_COMPOSER_MODULES' => '   ',
             'PHRAME_BASE_URL' => '   ',
             'PHRAME_HTTP_PORT' => '',
+            'PHRAME_LOG_SINKS' => '   ',
+            'PHRAME_LOG_LEVEL' => '',
+            'PHRAME_LOG_FORMAT' => '   ',
+            'PHRAME_LOG_DIR' => '',
+            'PHRAME_LOG_MAX_FILES' => '   ',
+            'PHRAME_LOG_FINGERS_CROSSED' => '',
+            'PHRAME_LOG_DB_LEVEL' => '   ',
+            'PHRAME_LOG_DB_MAX_ROWS' => '',
+            'PHRAME_LOG_REGISTER_ERROR_HANDLERS' => '   ',
         ]);
 
         self::assertSame('sqlite:/srv/phrame/var/phrame.sqlite', $config->dsn);
@@ -107,6 +136,17 @@ final class AppConfigTest extends TestCase
         self::assertNull($config->baseUrl);
         self::assertSame(8080, $config->httpPort);
         self::assertSame('http://127.0.0.1:8080', $config->resolvedBaseUrl());
+
+        $logging = $config->loggingConfig();
+        self::assertSame([LogSink::Stderr, LogSink::File], $logging->sinks);
+        self::assertSame(Level::Info, $logging->level);
+        self::assertSame(LogFormat::Auto, $logging->format);
+        self::assertSame('/srv/phrame/var/log', $logging->logDir);
+        self::assertSame(7, $logging->maxFiles);
+        self::assertFalse($logging->fingersCrossed);
+        self::assertSame(Level::Warning, $logging->dbLevel);
+        self::assertSame(5000, $logging->dbMaxRows);
+        self::assertTrue($logging->registerErrorHandlers);
     }
 
     public function testAutoDetectsExistingAdminOverrideDirectories(): void
@@ -257,6 +297,29 @@ final class AppConfigTest extends TestCase
         self::assertNull($config->baseUrl);
         self::assertSame(8080, $config->httpPort);
         self::assertSame('http://127.0.0.1:8080', $config->resolvedBaseUrl());
+
+        $logging = $config->loggingConfig();
+        self::assertSame([LogSink::Stderr, LogSink::File], $logging->sinks);
+        self::assertSame(Level::Info, $logging->level);
+        self::assertSame(LogFormat::Auto, $logging->format);
+        self::assertFalse($logging->debug);
+        self::assertSame('/srv/phrame/var/log', $logging->logDir);
+        self::assertSame('/srv/phrame/public', $logging->publicDir);
+        self::assertSame(7, $logging->maxFiles);
+        self::assertFalse($logging->fingersCrossed);
+        self::assertSame(Level::Warning, $logging->dbLevel);
+        self::assertSame(5000, $logging->dbMaxRows);
+        self::assertTrue($logging->registerErrorHandlers);
+
+        $debugConfig = new AppConfig('/', 'memory://', '/config/sync', debug: true);
+        self::assertSame(Level::Debug, $debugConfig->loggingConfig()->level);
+        self::assertTrue($debugConfig->loggingConfig()->debug);
+        self::assertSame('/var/log', $debugConfig->loggingConfig()->logDir);
+        self::assertSame('/public', $debugConfig->loggingConfig()->publicDir);
+
+        $customLogging = new LoggingConfig(sinks: [LogSink::Stderr], registerErrorHandlers: false);
+        $withCustomLogging = new AppConfig('/srv/phrame', 'memory://', '/srv/phrame/config/sync', logging: $customLogging);
+        self::assertSame($customLogging, $withCustomLogging->loggingConfig());
     }
 
     public function testConstructorPreservesExplicitAdminOverrideDirs(): void
@@ -351,6 +414,8 @@ final class AppConfigTest extends TestCase
         self::assertSame('/', $config->projectRoot);
         self::assertSame('sqlite:/var/phrame.sqlite', $config->dsn);
         self::assertSame('/config/sync', $config->configSyncDir);
+        self::assertSame('/var/log', $config->loggingConfig()->logDir);
+        self::assertSame('/public', $config->loggingConfig()->publicDir);
         self::assertSame('/', $multiSlash->projectRoot);
         self::assertSame(1, $multiSlash->mcpAuditDefaultLimit);
     }
@@ -772,6 +837,321 @@ final class AppConfigTest extends TestCase
                 $parameters[0]->getAttributes(SensitiveParameter::class),
                 sprintf('Expected #[SensitiveParameter] on SqliteDsn::%s($dsn).', $methodName),
             );
+        }
+    }
+
+    public function testLoggingOverridesFromEnvironment(): void
+    {
+        $config = AppConfig::fromEnvironment('/srv/phrame/', [
+            'PHRAME_DEBUG' => '1',
+            'PHRAME_LOG_SINKS' => ' stderr , file , db , stderr ',
+            'PHRAME_LOG_LEVEL' => ' ERROR ',
+            'PHRAME_LOG_FORMAT' => ' JSON ',
+            'PHRAME_LOG_DIR' => '  storage/logs  ',
+            'PHRAME_LOG_MAX_FILES' => ' 30 ',
+            'PHRAME_LOG_FINGERS_CROSSED' => '1',
+            'PHRAME_LOG_DB_LEVEL' => ' critical ',
+            'PHRAME_LOG_DB_MAX_ROWS' => ' 25000 ',
+            'PHRAME_LOG_REGISTER_ERROR_HANDLERS' => '0',
+        ]);
+
+        $logging = $config->loggingConfig();
+        self::assertSame([LogSink::Stderr, LogSink::File, LogSink::Db], $logging->sinks);
+        self::assertSame(Level::Error, $logging->level);
+        self::assertSame(LogFormat::Json, $logging->format);
+        self::assertTrue($logging->debug);
+        self::assertSame('/srv/phrame/storage/logs', $logging->logDir);
+        self::assertSame('/srv/phrame/public', $logging->publicDir);
+        self::assertSame(30, $logging->maxFiles);
+        self::assertTrue($logging->fingersCrossed);
+        self::assertSame(Level::Critical, $logging->dbLevel);
+        self::assertSame(25000, $logging->dbMaxRows);
+        self::assertFalse($logging->registerErrorHandlers);
+
+        $siblingPublicName = AppConfig::fromEnvironment('/srv/phrame', [
+            'PHRAME_LOG_SINKS' => 'stderr,file',
+            'PHRAME_LOG_FORMAT' => 'line',
+            'PHRAME_LOG_DIR' => 'public-logs',
+        ]);
+        self::assertSame('/srv/phrame/public-logs', $siblingPublicName->loggingConfig()->logDir);
+        self::assertSame(LogFormat::Line, $siblingPublicName->loggingConfig()->format);
+
+        $absoluteLogDir = AppConfig::fromEnvironment('/srv/phrame', [
+            'PHRAME_LOG_DIR' => '/var/log/phramecms',
+        ]);
+        self::assertSame('/var/log/phramecms', $absoluteLogDir->loggingConfig()->logDir);
+    }
+
+    #[DataProvider('debugFlagProvider')]
+    public function testLogFingersCrossedBooleanParsing(string $rawValue, bool $expected): void
+    {
+        $config = AppConfig::fromEnvironment('/srv/phrame', ['PHRAME_LOG_FINGERS_CROSSED' => $rawValue]);
+
+        self::assertSame($expected, $config->loggingConfig()->fingersCrossed);
+    }
+
+    #[DataProvider('discoverComposerModulesFlagProvider')]
+    public function testLogRegisterErrorHandlersBooleanParsing(string $rawValue, bool $expected): void
+    {
+        $config = AppConfig::fromEnvironment('/srv/phrame', ['PHRAME_LOG_REGISTER_ERROR_HANDLERS' => $rawValue]);
+
+        self::assertSame($expected, $config->loggingConfig()->registerErrorHandlers);
+    }
+
+    /**
+     * @return iterable<string, array{string, string}>
+     */
+    public static function invalidLogSinksProvider(): iterable
+    {
+        yield 'stdout alone' => ['stdout', 'stdout'];
+        yield 'STDOUT uppercase' => ['STDOUT', 'stdout'];
+        yield 'stderr plus stdout' => ['stderr, stdout', 'stdout'];
+        yield 'unknown sink' => ['kafka', 'Unknown log sink'];
+        yield 'mixed valid and unknown' => ['stderr,papertrail', 'Unknown log sink'];
+        yield 'commas only' => [', ,', 'At least one log sink'];
+    }
+
+    #[DataProvider('invalidLogSinksProvider')]
+    public function testRejectsInvalidLogSinks(string $rawSinks, string $expectedMessage): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage($expectedMessage);
+
+        AppConfig::fromEnvironment('/srv/phrame', ['PHRAME_LOG_SINKS' => $rawSinks]);
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function invalidLogLevelProvider(): iterable
+    {
+        yield 'verbose' => ['verbose'];
+        yield 'warn abbreviation' => ['warn'];
+        yield 'fatal' => ['fatal'];
+        yield 'numeric' => ['200'];
+    }
+
+    #[DataProvider('invalidLogLevelProvider')]
+    public function testRejectsInvalidLogLevel(string $rawLevel): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('Invalid PSR-3 log level');
+
+        AppConfig::fromEnvironment('/srv/phrame', ['PHRAME_LOG_LEVEL' => $rawLevel]);
+    }
+
+    #[DataProvider('invalidLogLevelProvider')]
+    public function testRejectsInvalidLogDbLevel(string $rawLevel): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('Invalid PSR-3 log level');
+
+        AppConfig::fromEnvironment('/srv/phrame', ['PHRAME_LOG_DB_LEVEL' => $rawLevel]);
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function invalidLogFormatProvider(): iterable
+    {
+        yield 'xml' => ['xml'];
+        yield 'pretty' => ['pretty'];
+        yield 'text' => ['text'];
+    }
+
+    #[DataProvider('invalidLogFormatProvider')]
+    public function testRejectsInvalidLogFormat(string $rawFormat): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('Invalid log format');
+
+        AppConfig::fromEnvironment('/srv/phrame', ['PHRAME_LOG_FORMAT' => $rawFormat]);
+    }
+
+    /**
+     * @return iterable<string, array{string, int}>
+     */
+    public static function validLogMaxFilesProvider(): iterable
+    {
+        yield 'min 1' => ['1', 1];
+        yield 'max 365' => ['365', 365];
+        yield 'trimmed' => [' 14 ', 14];
+    }
+
+    #[DataProvider('validLogMaxFilesProvider')]
+    public function testAcceptsValidLogMaxFilesBoundaries(string $raw, int $expected): void
+    {
+        $config = AppConfig::fromEnvironment('/srv/phrame', ['PHRAME_LOG_MAX_FILES' => $raw]);
+
+        self::assertSame($expected, $config->loggingConfig()->maxFiles);
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function invalidLogMaxFilesProvider(): iterable
+    {
+        yield 'zero' => ['0'];
+        yield 'negative' => ['-1'];
+        yield 'above max 366' => ['366'];
+        yield 'non-numeric' => ['abc'];
+        yield 'float' => ['7.5'];
+    }
+
+    #[DataProvider('invalidLogMaxFilesProvider')]
+    public function testRejectsInvalidLogMaxFiles(string $raw): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('PHRAME_LOG_MAX_FILES');
+
+        AppConfig::fromEnvironment('/srv/phrame', ['PHRAME_LOG_MAX_FILES' => $raw]);
+    }
+
+    /**
+     * @return iterable<string, array{string, int}>
+     */
+    public static function validLogDbMaxRowsProvider(): iterable
+    {
+        yield 'min 100' => ['100', 100];
+        yield 'max 100000' => ['100000', 100_000];
+        yield 'trimmed' => [' 2500 ', 2500];
+    }
+
+    #[DataProvider('validLogDbMaxRowsProvider')]
+    public function testAcceptsValidLogDbMaxRowsBoundaries(string $raw, int $expected): void
+    {
+        $config = AppConfig::fromEnvironment('/srv/phrame', ['PHRAME_LOG_DB_MAX_ROWS' => $raw]);
+
+        self::assertSame($expected, $config->loggingConfig()->dbMaxRows);
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function invalidLogDbMaxRowsProvider(): iterable
+    {
+        yield 'below min 99' => ['99'];
+        yield 'zero' => ['0'];
+        yield 'negative' => ['-10'];
+        yield 'above max 100001' => ['100001'];
+        yield 'non-numeric' => ['abc'];
+        yield 'float' => ['100.5'];
+    }
+
+    #[DataProvider('invalidLogDbMaxRowsProvider')]
+    public function testRejectsInvalidLogDbMaxRows(string $raw): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('PHRAME_LOG_DB_MAX_ROWS');
+
+        AppConfig::fromEnvironment('/srv/phrame', ['PHRAME_LOG_DB_MAX_ROWS' => $raw]);
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function invalidLogDirProvider(): iterable
+    {
+        yield 'relative public' => ['public'];
+        yield 'relative public subdir' => ['public/logs'];
+        yield 'dot-slash public subdir' => ['./public/logs'];
+        yield 'dot-dot traversal into public' => ['var/../public/logs'];
+        yield 'deep dot-dot traversal into public' => ['var/log/../../public'];
+        yield 'absolute project public' => ['/srv/phrame/public'];
+        yield 'absolute project public subdir' => ['/srv/phrame/public/nested'];
+        yield 'external public segment' => ['/tmp/other/public/logs'];
+        yield 'null byte' => ["var/log\0bad"];
+    }
+
+    #[DataProvider('invalidLogDirProvider')]
+    public function testRejectsLogDirInsidePublicWebrootOrMalformed(string $rawLogDir): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+
+        AppConfig::fromEnvironment('/srv/phrame', ['PHRAME_LOG_DIR' => $rawLogDir]);
+    }
+
+    public function testRejectsSymlinkedLogDirsPointingIntoPublicWebrootAndAllowsSafeSymlinks(): void
+    {
+        $tempRoot = sys_get_temp_dir() . '/phrame-config-logdir-' . bin2hex(random_bytes(8));
+        $publicDir = $tempRoot . '/public';
+        $varDir = $tempRoot . '/var';
+        $safeExternalDir = $tempRoot . '/external-logs';
+        $altRoot = $tempRoot . '/alt-site';
+        $altWebroot = $altRoot . '/webroot';
+
+        mkdir($publicDir, 0o775, true);
+        mkdir($varDir, 0o775, true);
+        mkdir($safeExternalDir, 0o775, true);
+        mkdir($altWebroot, 0o775, true);
+
+        $directLink = $varDir . '/link-to-public';
+        $danglingRelLink = $varDir . '/dangling-rel';
+        $danglingAbsLink = $varDir . '/dangling-abs';
+        $safeLink = $varDir . '/safe-link';
+        $altPublicLink = $altRoot . '/public';
+
+        self::assertTrue(symlink($publicDir, $directLink));
+        self::assertTrue(symlink('../public/future-logs', $danglingRelLink));
+        self::assertTrue(symlink($publicDir . '/future-abs', $danglingAbsLink));
+        self::assertTrue(symlink($safeExternalDir, $safeLink));
+        self::assertTrue(symlink($altWebroot, $altPublicLink));
+
+        try {
+            foreach ([
+                'var/link-to-public',
+                'var/link-to-public/nested/sub',
+                'var/dangling-rel',
+                'var/dangling-rel/child',
+                'var/dangling-abs',
+            ] as $badLogDir) {
+                try {
+                    AppConfig::fromEnvironment($tempRoot, ['PHRAME_LOG_DIR' => $badLogDir]);
+                    self::fail(sprintf('Expected symlinked logDir "%s" to be rejected.', $badLogDir));
+                } catch (InvalidArgumentException $e) {
+                    self::assertStringContainsString('public', strtolower($e->getMessage()));
+                }
+            }
+
+            // Direct constructor also enforces symlink check against project publicDir
+            try {
+                new AppConfig(
+                    projectRoot: $tempRoot,
+                    dsn: 'memory://',
+                    configSyncDir: $tempRoot . '/config/sync',
+                    logging: new LoggingConfig(
+                        sinks: [LogSink::File],
+                        logDir: $directLink . '/nested',
+                    ),
+                );
+                self::fail('Expected constructor to reject symlinked ancestor pointing into public/.');
+            } catch (InvalidArgumentException $e) {
+                self::assertStringContainsString('public', strtolower($e->getMessage()));
+            }
+
+            // Symlinked public/ directory pointing to webroot/ also blocks logs inside webroot/
+            try {
+                AppConfig::fromEnvironment($altRoot, ['PHRAME_LOG_DIR' => 'webroot/logs']);
+                self::fail('Expected logDir inside symlinked public webroot target to be rejected.');
+            } catch (InvalidArgumentException $e) {
+                self::assertStringContainsString('public', strtolower($e->getMessage()));
+            }
+
+            // Safe symlink outside public/ is allowed cleanly
+            $safeConfig = AppConfig::fromEnvironment($tempRoot, ['PHRAME_LOG_DIR' => 'var/safe-link/sub']);
+            self::assertSame($safeLink . '/sub', $safeConfig->loggingConfig()->logDir);
+        } finally {
+            @unlink($directLink);
+            @unlink($danglingRelLink);
+            @unlink($danglingAbsLink);
+            @unlink($safeLink);
+            @unlink($altPublicLink);
+            @rmdir($altWebroot);
+            @rmdir($altRoot);
+            @rmdir($safeExternalDir);
+            @rmdir($varDir);
+            @rmdir($publicDir);
+            @rmdir($tempRoot);
         }
     }
 }

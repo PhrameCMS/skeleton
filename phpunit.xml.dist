@@ -15,6 +15,10 @@
          displayDetailsOnTestsThatTriggerDeprecations="true"
          displayDetailsOnTestsThatTriggerNotices="true"
          colors="true">
+    <php>
+        <env name="PHRAME_LOG_REGISTER_ERROR_HANDLERS" value="0"/>
+    </php>
+
     <testsuites>
         <testsuite name="unit">
             <directory>tests</directory>

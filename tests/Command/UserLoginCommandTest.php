@@ -13,6 +13,8 @@ use DateTimeZone;
 use Nyholm\Psr7\Factory\Psr17Factory;
 use PhrameCms\Cli\CliApplication;
 use PhrameCms\Cli\ExitCode;
+use PhrameCms\Logging\Config\LoggingConfig;
+use PhrameCms\Logging\Config\LogSink;
 use PhrameCms\Routing\HttpKernel;
 use PhrameCms\Routing\Middleware\CsrfMiddleware;
 use PhrameCms\User\Contract\OneTimeLoginManagerInterface;
@@ -314,6 +316,7 @@ final class UserLoginCommandTest extends TestCase
             projectRoot: $this->tempDir,
             dsn: 'memory://',
             configSyncDir: $this->tempDir . '/config/sync',
+            logging: new LoggingConfig(sinks: [LogSink::Null], registerErrorHandlers: false),
         ));
         $container = $kernel->container();
         $users = $container->get(UserRepositoryInterface::class);
@@ -396,6 +399,7 @@ final class UserLoginCommandTest extends TestCase
             dsn: 'memory://',
             configSyncDir: $this->tempDir . '/config/sync',
             baseUrl: $baseUrl,
+            logging: new LoggingConfig(sinks: [LogSink::Null], registerErrorHandlers: false),
         ));
         $container = $kernel->container();
         TestSiteSeeder::seed($container);

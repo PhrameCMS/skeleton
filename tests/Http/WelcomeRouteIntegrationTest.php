@@ -15,6 +15,8 @@ use PhrameCms\Core\Contract\ContainerBuilderInterface;
 use PhrameCms\Core\Contract\ModuleInterface;
 use PhrameCms\Core\Kernel;
 use PhrameCms\Database\DatabaseModule;
+use PhrameCms\Logging\Config\LoggingConfig;
+use PhrameCms\Logging\Config\LogSink;
 use PhrameCms\Routing\Contract\RouteProviderInterface;
 use PhrameCms\Routing\HttpKernel;
 use PhrameCms\Routing\Route;
@@ -74,6 +76,7 @@ final class WelcomeRouteIntegrationTest extends TestCase
                 configSyncDir: $this->tempDir . '/config/sync',
                 debug: false,
                 discoverComposerModules: false,
+                logging: new LoggingConfig(sinks: [LogSink::Null], registerErrorHandlers: false),
             ),
             $extraModules,
         );
@@ -234,6 +237,7 @@ final class WelcomeRouteIntegrationTest extends TestCase
                 configSyncDir: $this->tempDir . '/config/sync',
                 debug: false,
                 discoverComposerModules: false,
+                logging: new LoggingConfig(sinks: [LogSink::Null], registerErrorHandlers: false),
             ),
             [$customModule],
         );

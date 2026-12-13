@@ -11,6 +11,8 @@ use App\Tests\Fixtures\FullStackCustomModule;
 use Nyholm\Psr7\ServerRequest;
 use PhrameCms\Admin\Http\AdminResponder;
 use PhrameCms\Cli\ExitCode;
+use PhrameCms\Logging\Config\LoggingConfig;
+use PhrameCms\Logging\Config\LogSink;
 use PhrameCms\Mcp\Contract\McpServerInterface;
 use PhrameCms\Routing\HttpKernel;
 use PhrameCms\Routing\Middleware\CsrfMiddleware;
@@ -29,6 +31,7 @@ final class EndToEndSmokeTest extends TestCase
      * @var list<string>
      */
     private const array EXPECTED_BUILT_IN_MODULES = [
+        'phrame.logging',
         'phrame.database',
         'phrame.config',
         'phrame.routing',
@@ -110,6 +113,8 @@ final class EndToEndSmokeTest extends TestCase
             env: [
                 'PHRAME_DSN' => 'memory://',
                 'PHRAME_CONFIG_SYNC_DIR' => $this->tempDir . '/config/sync',
+                'PHRAME_LOG_DIR' => $this->tempDir . '/var/log',
+                'PHRAME_LOG_REGISTER_ERROR_HANDLERS' => '0',
                 'PHRAME_MCP_TOKEN' => '',
             ],
         );
@@ -131,6 +136,8 @@ final class EndToEndSmokeTest extends TestCase
             env: [
                 'PHRAME_DSN' => 'memory://',
                 'PHRAME_CONFIG_SYNC_DIR' => $this->tempDir . '/config/sync',
+                'PHRAME_LOG_DIR' => $this->tempDir . '/var/log',
+                'PHRAME_LOG_REGISTER_ERROR_HANDLERS' => '0',
                 'PHRAME_HTTP_PORT' => 'not-a-port',
             ],
         );
@@ -152,6 +159,8 @@ final class EndToEndSmokeTest extends TestCase
             env: [
                 'PHRAME_DSN' => 'sqlite:' . $blockingFile . '/phrame.sqlite',
                 'PHRAME_CONFIG_SYNC_DIR' => $this->tempDir . '/config/sync',
+                'PHRAME_LOG_DIR' => $this->tempDir . '/var/log',
+                'PHRAME_LOG_REGISTER_ERROR_HANDLERS' => '0',
             ],
         );
         $warningAndBootstrapErrorProcess->run();
@@ -168,6 +177,8 @@ final class EndToEndSmokeTest extends TestCase
             env: [
                 'PHRAME_DSN' => 'unsupported://localhost/phrame',
                 'PHRAME_CONFIG_SYNC_DIR' => $this->tempDir . '/config/sync',
+                'PHRAME_LOG_DIR' => $this->tempDir . '/var/log',
+                'PHRAME_LOG_REGISTER_ERROR_HANDLERS' => '0',
             ],
         );
         $invalidDsnProcess->run();
@@ -186,6 +197,8 @@ final class EndToEndSmokeTest extends TestCase
             env: [
                 'PHRAME_DSN' => 'memory://',
                 'PHRAME_CONFIG_SYNC_DIR' => $this->tempDir . '/config/sync',
+                'PHRAME_LOG_DIR' => $this->tempDir . '/var/log',
+                'PHRAME_LOG_REGISTER_ERROR_HANDLERS' => '0',
             ],
         );
         $process->run();
@@ -206,6 +219,8 @@ final class EndToEndSmokeTest extends TestCase
             env: [
                 'PHRAME_DSN' => 'memory://',
                 'PHRAME_CONFIG_SYNC_DIR' => $this->tempDir . '/config/sync',
+                'PHRAME_LOG_DIR' => $this->tempDir . '/var/log',
+                'PHRAME_LOG_REGISTER_ERROR_HANDLERS' => '0',
             ],
         );
         $process->run();
@@ -231,6 +246,7 @@ final class EndToEndSmokeTest extends TestCase
             dsn: 'memory://',
             configSyncDir: $this->tempDir . '/config/sync',
             debug: false,
+            logging: new LoggingConfig(sinks: [LogSink::Null], registerErrorHandlers: false),
         ));
         $httpKernel = $kernel->container()->get(HttpKernel::class);
         self::assertInstanceOf(HttpKernel::class, $httpKernel);
@@ -420,6 +436,7 @@ final class EndToEndSmokeTest extends TestCase
             dsn: $dsn,
             configSyncDir: $syncDir,
             debug: false,
+            logging: new LoggingConfig(sinks: [LogSink::Null], registerErrorHandlers: false),
         ));
         $container = $kernel->container();
         $httpKernel = $container->get(HttpKernel::class);
@@ -538,6 +555,153 @@ final class EndToEndSmokeTest extends TestCase
             self::assertSame($index + 1, $decoded['id']);
             self::assertArrayHasKey('result', $decoded);
         }
+    }
+
+    public function testBinPhrameMcpLiveProcessKeepsStdoutPureJsonRpcWhileLoggingToStderrAndJsonlFile(): void
+    {
+        $root = dirname(__DIR__);
+        $sandbox = $this->createIsolatedProjectSandbox($root);
+        $logDir = $sandbox . '/var/log';
+
+        file_put_contents(
+            $sandbox . '/config/modules.php',
+            <<<'PHP'
+            <?php
+
+            declare(strict_types=1);
+
+            use PhrameCms\Core\Contract\ContainerBuilderInterface;
+            use PhrameCms\Core\Contract\ModuleInterface;
+            use PhrameCms\Core\Security\ActorType;
+            use PhrameCms\User\Contract\TokenAuthenticatorInterface;
+            use PhrameCms\User\Security\AuthenticatedActor;
+            use Psr\Container\ContainerInterface;
+
+            return [
+                new class implements ModuleInterface {
+                    public function name(): string
+                    {
+                        return 'app.test_stdio_auth';
+                    }
+
+                    /** @return list<string> */
+                    public function dependencies(): array
+                    {
+                        return ['phrame.user'];
+                    }
+
+                    public function register(ContainerBuilderInterface $builder): void
+                    {
+                        $builder->singleton(
+                            TokenAuthenticatorInterface::class,
+                            static fn(): TokenAuthenticatorInterface => new class implements TokenAuthenticatorInterface {
+                                public function authenticate(
+                                    #[\SensitiveParameter]
+                                    string $bearerToken,
+                                    ?string $sessionId = null,
+                                ): AuthenticatedActor {
+                                    return new AuthenticatedActor(
+                                        id: 'tok_stdio_test',
+                                        type: ActorType::Agent,
+                                        scopes: ['*'],
+                                    );
+                                }
+                            },
+                        );
+                    }
+
+                    public function boot(ContainerInterface $container): void {}
+                },
+            ];
+            PHP,
+        );
+
+        $mcpInput = implode("\n", [
+            '{malformed-json-frame',
+            json_encode(['jsonrpc' => '2.0', 'id' => 1, 'method' => 'initialize', 'params' => []], JSON_THROW_ON_ERROR),
+            json_encode(['jsonrpc' => '2.0', 'id' => 2, 'method' => 'tools/list', 'params' => []], JSON_THROW_ON_ERROR),
+            json_encode(['jsonrpc' => '2.0', 'id' => 3, 'method' => 'tools/call', 'params' => ['name' => 'config_list', 'arguments' => []]], JSON_THROW_ON_ERROR),
+        ]) . "\n";
+
+        $process = new Process(
+            command: [PHP_BINARY, '-d', 'display_errors=1', $sandbox . '/bin/phrame-mcp'],
+            cwd: $sandbox,
+            env: [
+                'PHRAME_DSN' => 'memory://',
+                'PHRAME_CONFIG_SYNC_DIR' => $sandbox . '/config/sync',
+                'PHRAME_DEBUG' => '0',
+                'PHRAME_LOG_SINKS' => 'stderr,file',
+                'PHRAME_LOG_LEVEL' => 'debug',
+                'PHRAME_LOG_FORMAT' => 'json',
+                'PHRAME_LOG_DIR' => $logDir,
+                'PHRAME_LOG_REGISTER_ERROR_HANDLERS' => '0',
+                StdioRunner::ENV_TOKEN_KEY => 'test-mcp-token',
+            ],
+            input: $mcpInput,
+        );
+        $process->run();
+
+        self::assertSame(0, $process->getExitCode(), $process->getErrorOutput());
+
+        // 1. stdout MUST contain ONLY valid JSON-RPC 2.0 lines (zero log contamination)
+        $stdoutLines = array_values(array_filter(
+            explode("\n", trim($process->getOutput())),
+            static fn(string $line): bool => $line !== '',
+        ));
+        self::assertCount(4, $stdoutLines);
+
+        $parseError = json_decode($stdoutLines[0], true, 512, JSON_THROW_ON_ERROR);
+        self::assertIsArray($parseError);
+        self::assertSame('2.0', $parseError['jsonrpc'] ?? null);
+        self::assertArrayHasKey('error', $parseError);
+
+        for ($i = 1; $i <= 3; $i++) {
+            $response = json_decode($stdoutLines[$i], true, 512, JSON_THROW_ON_ERROR);
+            self::assertIsArray($response);
+            self::assertSame('2.0', $response['jsonrpc'] ?? null);
+            self::assertSame($i, $response['id'] ?? null);
+            self::assertArrayHasKey('result', $response);
+        }
+
+        // 2. stderr MUST contain the structured JSON log record for the malformed JSON-RPC frame
+        $stderrLines = array_values(array_filter(
+            explode("\n", trim($process->getErrorOutput())),
+            static fn(string $line): bool => $line !== '',
+        ));
+        $foundStderrLog = false;
+        foreach ($stderrLines as $stderrLine) {
+            if (!str_starts_with($stderrLine, '{')) {
+                continue;
+            }
+            $decoded = json_decode($stderrLine, true, 512, JSON_THROW_ON_ERROR);
+            if (is_array($decoded) && ($decoded['channel'] ?? null) === 'mcp' && ($decoded['level'] ?? null) === 'warning') {
+                self::assertSame('mcp', $decoded['transport'] ?? null);
+                $foundStderrLog = true;
+            }
+        }
+        self::assertTrue($foundStderrLog, 'Expected structured JSON mcp warning log on stderr: ' . $process->getErrorOutput());
+
+        // 3. JSONL file in PHRAME_LOG_DIR MUST also record the malformed frame warning
+        $logFiles = glob($logDir . '/phrame-*.jsonl');
+        self::assertIsArray($logFiles);
+        self::assertCount(1, $logFiles);
+
+        $fileContents = file_get_contents($logFiles[0]);
+        self::assertIsString($fileContents);
+        $fileLines = array_values(array_filter(
+            explode("\n", trim($fileContents)),
+            static fn(string $line): bool => $line !== '',
+        ));
+        $foundFileLog = false;
+        foreach ($fileLines as $fileLine) {
+            $decoded = json_decode($fileLine, true, 512, JSON_THROW_ON_ERROR);
+            self::assertIsArray($decoded);
+            if (($decoded['channel'] ?? null) === 'mcp' && ($decoded['level'] ?? null) === 'warning') {
+                self::assertSame('mcp', $decoded['transport'] ?? null);
+                $foundFileLog = true;
+            }
+        }
+        self::assertTrue($foundFileLog, 'Expected JSONL file to contain mcp warning log record.');
     }
 
     private function createIsolatedProjectSandbox(string $root): string

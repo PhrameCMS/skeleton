@@ -26,6 +26,8 @@ use PhrameCms\Core\Operation\ExecutionContext;
 use PhrameCms\Core\Operation\OperationBus;
 use PhrameCms\Core\Operation\OperationRequest;
 use PhrameCms\Database\Contract\ConnectionInterface;
+use PhrameCms\Logging\Config\LoggingConfig;
+use PhrameCms\Logging\Config\LogSink;
 use PhrameCms\Mcp\Contract\McpServerInterface;
 use PhrameCms\Mcp\Protocol\JsonRpcRequest;
 use PhrameCms\Routing\HttpKernel;
@@ -555,6 +557,7 @@ final class CustomModuleIntegrationTest extends TestCase
             configSyncDir: $this->tempDir . '/config/sync',
             debug: false,
             discoverComposerModules: false,
+            logging: new LoggingConfig(sinks: [LogSink::Null], registerErrorHandlers: false),
         ));
     }
 

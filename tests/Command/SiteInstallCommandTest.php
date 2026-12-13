@@ -22,6 +22,8 @@ use PhrameCms\Database\Contract\ConnectionInterface;
 use PhrameCms\Database\Driver\InMemoryConnection;
 use PhrameCms\Database\Schema\SchemaInstallRunner;
 use PhrameCms\Entity\Storage\EntitySchemaInstaller;
+use PhrameCms\Logging\Config\LoggingConfig;
+use PhrameCms\Logging\Config\LogSink;
 use PhrameCms\Proposal\Storage\ProposalSchemaInstaller;
 use PhrameCms\User\Contract\RoleRepositoryInterface;
 use PhrameCms\User\Contract\TokenAuthenticatorInterface;
@@ -49,6 +51,7 @@ final class SiteInstallCommandTest extends TestCase
         'phrame_audit_log',
         'phrame_sessions',
         'phrame_user_one_time_tokens',
+        'phrame_log_entries',
         'phrame_entities',
         'phrame_entity_revisions',
         'phrame_entity_references',
@@ -95,6 +98,7 @@ final class SiteInstallCommandTest extends TestCase
             projectRoot: $this->tempDir,
             dsn: 'memory://',
             configSyncDir: $this->tempDir . '/config/sync',
+            logging: self::testLogging(),
         ));
         $container = $kernel->container();
         $cli = $container->get(CliApplication::class);
@@ -109,7 +113,7 @@ final class SiteInstallCommandTest extends TestCase
         self::assertTrue($payload['ok']);
         self::assertSame(self::EXPECTED_TABLES, $payload['schemas_installed']);
         self::assertSame(
-            ['phrame.config', 'phrame.user', 'phrame.entity', 'phrame.proposal'],
+            ['phrame.config', 'phrame.user', 'phrame.logging', 'phrame.entity', 'phrame.proposal'],
             $payload['schema_installers'],
         );
         self::assertIsArray($payload['tables_by_installer']);
@@ -155,6 +159,7 @@ final class SiteInstallCommandTest extends TestCase
             projectRoot: $this->tempDir,
             dsn: 'sqlite:' . $dbPath,
             configSyncDir: $this->tempDir . '/config/sync',
+            logging: self::testLogging(),
         ));
         $container = $kernel->container();
         $cli = $container->get(CliApplication::class);
@@ -200,6 +205,7 @@ final class SiteInstallCommandTest extends TestCase
             projectRoot: $this->tempDir,
             dsn: 'memory://',
             configSyncDir: $this->tempDir . '/config/sync',
+            logging: self::testLogging(),
         ));
         $container = $kernel->container();
         $cli = $container->get(CliApplication::class);
@@ -248,6 +254,7 @@ final class SiteInstallCommandTest extends TestCase
             projectRoot: $this->tempDir,
             dsn: 'memory://',
             configSyncDir: $this->tempDir . '/config/sync',
+            logging: self::testLogging(),
         ));
         $container = $kernel->container();
         $users = $container->get(UserRepositoryInterface::class);
@@ -287,6 +294,7 @@ final class SiteInstallCommandTest extends TestCase
             projectRoot: $this->tempDir,
             dsn: 'memory://',
             configSyncDir: $this->tempDir . '/config/sync',
+            logging: self::testLogging(),
         ));
         $container = $kernel->container();
         $cli = $container->get(CliApplication::class);
@@ -328,6 +336,7 @@ final class SiteInstallCommandTest extends TestCase
             projectRoot: $this->tempDir,
             dsn: 'memory://',
             configSyncDir: $this->tempDir . '/config/sync',
+            logging: self::testLogging(),
         ));
         $cli = $kernel->container()->get(CliApplication::class);
         self::assertInstanceOf(CliApplication::class, $cli);
@@ -380,6 +389,7 @@ final class SiteInstallCommandTest extends TestCase
             projectRoot: $this->tempDir,
             dsn: 'memory://',
             configSyncDir: $this->tempDir . '/config/sync',
+            logging: self::testLogging(),
         ));
         $cli = $kernel->container()->get(CliApplication::class);
         self::assertInstanceOf(CliApplication::class, $cli);
@@ -400,6 +410,7 @@ final class SiteInstallCommandTest extends TestCase
             projectRoot: $this->tempDir,
             dsn: 'memory://',
             configSyncDir: $this->tempDir . '/config/sync',
+            logging: self::testLogging(),
         ));
         $cli = $kernel->container()->get(CliApplication::class);
         self::assertInstanceOf(CliApplication::class, $cli);
@@ -443,6 +454,7 @@ final class SiteInstallCommandTest extends TestCase
             projectRoot: $this->tempDir,
             dsn: 'memory://',
             configSyncDir: $this->tempDir . '/config/sync',
+            logging: self::testLogging(),
         ));
         $container = $kernel->container();
         $runner = $container->get(SchemaInstallRunner::class);
@@ -513,6 +525,7 @@ final class SiteInstallCommandTest extends TestCase
             projectRoot: $this->tempDir,
             dsn: 'memory://',
             configSyncDir: $this->tempDir . '/config/sync',
+            logging: self::testLogging(),
         ));
         $container = $kernel->container();
         TestSiteSeeder::seedAdminUserOnly($container);
@@ -607,6 +620,7 @@ final class SiteInstallCommandTest extends TestCase
                 projectRoot: $this->tempDir,
                 dsn: 'memory://',
                 configSyncDir: $this->tempDir . '/config/sync',
+                logging: self::testLogging(),
             ),
             extraModules: [new FullStackCustomModule()],
         );
@@ -654,6 +668,7 @@ final class SiteInstallCommandTest extends TestCase
             projectRoot: $this->tempDir,
             dsn: 'memory://',
             configSyncDir: $this->tempDir . '/config/sync',
+            logging: self::testLogging(),
         ));
         TestSiteSeeder::seed($kernel->container());
         $cli = $kernel->container()->get(CliApplication::class);
@@ -703,6 +718,7 @@ final class SiteInstallCommandTest extends TestCase
             projectRoot: $this->tempDir . '/',
             dsn: 'memory://',
             configSyncDir: $this->tempDir . '/config/sync',
+            logging: self::testLogging(),
         ));
         TestSiteSeeder::seed($kernel->container());
         $cli = $kernel->container()->get(CliApplication::class);
@@ -733,6 +749,7 @@ final class SiteInstallCommandTest extends TestCase
             projectRoot: $this->tempDir,
             dsn: 'memory://',
             configSyncDir: $this->tempDir . '/config/sync',
+            logging: self::testLogging(),
         ));
         $container = $kernel->container();
         TestSiteSeeder::seed($container);
@@ -834,5 +851,10 @@ final class SiteInstallCommandTest extends TestCase
         }
 
         return $result;
+    }
+
+    private static function testLogging(): LoggingConfig
+    {
+        return new LoggingConfig(sinks: [LogSink::Null], registerErrorHandlers: false);
     }
 }

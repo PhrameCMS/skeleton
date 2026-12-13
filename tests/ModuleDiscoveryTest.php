@@ -16,6 +16,8 @@ use App\Tests\Fixtures\SecondaryCustomModule;
 use Composer\Autoload\ClassLoader;
 use PhrameCms\Core\Contract\ModuleInterface;
 use PhrameCms\Database\DatabaseModule;
+use PhrameCms\Logging\Config\LoggingConfig;
+use PhrameCms\Logging\Config\LogSink;
 use PhrameCms\User\UserModule;
 use PHPUnit\Framework\TestCase;
 use RecursiveDirectoryIterator;
@@ -194,6 +196,7 @@ final class ModuleDiscoveryTest extends TestCase
                 dsn: 'memory://',
                 configSyncDir: $this->tempDir . '/config/sync',
                 discoverComposerModules: false,
+                logging: new LoggingConfig(sinks: [LogSink::Null], registerErrorHandlers: false),
             );
 
             $kernel = AppBootstrap::boot($config);

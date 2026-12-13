@@ -20,6 +20,7 @@ use PhrameCms\Database\Contract\ConnectionInterface;
 use PhrameCms\Database\DatabaseModule;
 use PhrameCms\Entity\EntityModule;
 use PhrameCms\Form\FormModule;
+use PhrameCms\Logging\LoggingModule;
 use PhrameCms\Mcp\McpModule;
 use PhrameCms\Proposal\ProposalModule;
 use PhrameCms\Routing\RoutingModule;
@@ -36,7 +37,7 @@ use SensitiveParameter;
 final class AppBootstrap
 {
     /**
-     * Boots the PhrameCMS Kernel with all 12 official modules, AppModule,
+     * Boots the PhrameCMS Kernel with all 13 official modules, AppModule,
      * declaratively discovered modules (Composer `extra.phramecms.modules` and
      * `config/modules.php`), plus any explicit `$extraModules`.
      *
@@ -47,6 +48,7 @@ final class AppBootstrap
         self::ensureSqliteParentDirectory($config->dsn);
 
         $builtInModules = [
+            new LoggingModule($config->loggingConfig()),
             new DatabaseModule($config->dsn),
             new ConfigModule(
                 storage: static fn(ContainerInterface $container): ConfigStorageInterface => new DatabaseConfigStorage(
