@@ -88,7 +88,7 @@ final class AppBootstrap
 
         $modules = ModuleDiscovery::discover($config, $builtInModules, $extraModules);
 
-        $kernel = new Kernel($modules);
+        $kernel = new Kernel($modules, auditReadOperations: $config->auditReads);
         $kernel->boot();
 
         return $kernel;
