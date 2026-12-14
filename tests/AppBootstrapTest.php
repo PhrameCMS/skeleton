@@ -20,12 +20,20 @@ use PhrameCms\Config\Contract\SnapshotStoreInterface;
 use PhrameCms\Config\Storage\DatabaseConfigStorage;
 use PhrameCms\Config\Storage\DatabaseSnapshotStore;
 use PhrameCms\Config\Storage\FileConfigStorage;
+use PhrameCms\Core\Contract\ActorInterface;
 use PhrameCms\Core\Contract\ContainerBuilderInterface;
+use PhrameCms\Core\Contract\IdempotencyStoreInterface;
 use PhrameCms\Core\Contract\LoggerChannelFactoryInterface;
 use PhrameCms\Core\Contract\ModuleInterface;
+use PhrameCms\Core\Exception\IdempotencyConflictException;
+use PhrameCms\Core\Operation\ExecutionContext;
 use PhrameCms\Core\Operation\OperationBus;
 use PhrameCms\Core\Operation\OperationRegistry;
+use PhrameCms\Core\Operation\OperationRequest;
+use PhrameCms\Core\Security\ActorType;
 use PhrameCms\Database\Contract\ConnectionInterface;
+use PhrameCms\Database\Idempotency\DatabaseIdempotencyStore;
+use PhrameCms\Database\Idempotency\IdempotencySchemaInstaller;
 use PhrameCms\Form\FormProcessor;
 use PhrameCms\Logging\Config\LoggingConfig;
 use PhrameCms\Logging\Config\LogSink;
@@ -43,8 +51,14 @@ use PhrameCms\Theme\Contract\HtmlResponderInterface;
 use PhrameCms\Theme\Contract\SiteThemeInterface;
 use PhrameCms\Theme\Contract\TemplateRendererInterface;
 use PhrameCms\Theme\ThemeModule;
+use PhrameCms\User\Contract\AuditRepositoryInterface;
+use PhrameCms\User\Contract\RoleRepositoryInterface;
 use PhrameCms\User\Contract\TokenAuthenticatorInterface;
 use PhrameCms\User\Http\SessionCookie;
+use PhrameCms\User\Model\AuditQuery;
+use PhrameCms\User\Model\Role;
+use PhrameCms\User\Security\AgentTokenManager;
+use PhrameCms\User\Security\AuthenticatedActor;
 use PHPUnit\Framework\TestCase;
 use Psr\Container\ContainerInterface;
 use Psr\Http\Message\ResponseInterface;
@@ -1081,6 +1095,7 @@ final class AppBootstrapTest extends TestCase
         $envExample = file_get_contents($projectRoot . '/.env.example');
         self::assertIsString($envExample);
         foreach ([
+            'PHRAME_AUDIT_READS=0',
             'PHRAME_LOG_SINKS=stderr,file',
             'PHRAME_LOG_SINKS=stderr',
             'PHRAME_LOG_LEVEL=',
@@ -1098,6 +1113,451 @@ final class AppBootstrapTest extends TestCase
         $gitignore = file_get_contents($projectRoot . '/.gitignore');
         self::assertIsString($gitignore);
         self::assertStringContainsString('/var/log/', $gitignore);
+    }
+
+    public function testAuditReadsToggleControlsAnonymousContentReadAuditingInMemory(): void
+    {
+        // Default PHRAME_AUDIT_READS=0: mutations & denied reads are audited, successful anonymous reads are not.
+        $disabledKernel = AppBootstrap::boot(AppConfig::fromEnvironment($this->tempDir, [
+            'PHRAME_DSN' => 'memory://',
+            'PHRAME_CONFIG_SYNC_DIR' => $this->tempDir . '/config/sync',
+            'PHRAME_AUDIT_READS' => '0',
+            'PHRAME_LOG_SINKS' => 'null',
+            'PHRAME_LOG_REGISTER_ERROR_HANDLERS' => '0',
+        ]));
+        $disabledContainer = $disabledKernel->container();
+        $disabledSetup = $this->seedPublishedArticleSite($disabledContainer);
+
+        $disabledAudit = $disabledContainer->get(AuditRepositoryInterface::class);
+        $disabledHttp = $disabledContainer->get(HttpKernel::class);
+        self::assertInstanceOf(AuditRepositoryInterface::class, $disabledAudit);
+        self::assertInstanceOf(HttpKernel::class, $disabledHttp);
+
+        // Mutations executed during setup (entity.create, entity.transition) were audited even with PHRAME_AUDIT_READS=0
+        $mutationAuditBefore = $disabledAudit->query(new AuditQuery(limit: 100, operation: 'entity.create'));
+        self::assertGreaterThanOrEqual(1, $mutationAuditBefore->total);
+        self::assertSame(0, $disabledAudit->query(new AuditQuery(limit: 100, operation: 'entity.list'))->total);
+        self::assertSame(0, $disabledAudit->query(new AuditQuery(limit: 100, operation: 'entity.get'))->total);
+
+        $anonListDisabled = $disabledHttp->handle(new ServerRequest('GET', '/api/v1/content/content/article'));
+        self::assertSame(200, $anonListDisabled->getStatusCode(), (string) $anonListDisabled->getBody());
+        $anonGetDisabled = $disabledHttp->handle(new ServerRequest(
+            'GET',
+            sprintf('/api/v1/content/content/article/%s', rawurlencode($disabledSetup['article_id'])),
+        ));
+        self::assertSame(200, $anonGetDisabled->getStatusCode(), (string) $anonGetDisabled->getBody());
+
+        self::assertSame(0, $disabledAudit->query(new AuditQuery(limit: 100, operation: 'entity.list'))->total);
+        self::assertSame(0, $disabledAudit->query(new AuditQuery(limit: 100, operation: 'entity.get'))->total);
+
+        // Denied reads MUST still be audited even when PHRAME_AUDIT_READS=0
+        $deniedListResponse = $disabledHttp->handle(
+            (new ServerRequest('GET', '/api/v1/content/content/article'))
+                ->withHeader('Authorization', 'Bearer ' . $disabledSetup['denied_token']),
+        );
+        self::assertSame(403, $deniedListResponse->getStatusCode(), (string) $deniedListResponse->getBody());
+        $deniedListAudit = $disabledAudit->query(new AuditQuery(limit: 100, operation: 'entity.list'));
+        self::assertSame(1, $deniedListAudit->total);
+        self::assertFalse($deniedListAudit->records[0]->success);
+
+        // Opt-in PHRAME_AUDIT_READS=1: successful anonymous entity.list & entity.get reads ARE audited
+        $enabledKernel = AppBootstrap::boot(AppConfig::fromEnvironment($this->tempDir, [
+            'PHRAME_DSN' => 'memory://',
+            'PHRAME_CONFIG_SYNC_DIR' => $this->tempDir . '/config/sync',
+            'PHRAME_AUDIT_READS' => '1',
+            'PHRAME_LOG_SINKS' => 'null',
+            'PHRAME_LOG_REGISTER_ERROR_HANDLERS' => '0',
+        ]));
+        $enabledContainer = $enabledKernel->container();
+        $enabledSetup = $this->seedPublishedArticleSite($enabledContainer);
+
+        $enabledAudit = $enabledContainer->get(AuditRepositoryInterface::class);
+        $enabledHttp = $enabledContainer->get(HttpKernel::class);
+        self::assertInstanceOf(AuditRepositoryInterface::class, $enabledAudit);
+        self::assertInstanceOf(HttpKernel::class, $enabledHttp);
+
+        $anonListEnabled = $enabledHttp->handle(new ServerRequest('GET', '/api/v1/content/content/article'));
+        self::assertSame(200, $anonListEnabled->getStatusCode(), (string) $anonListEnabled->getBody());
+        $anonGetEnabled = $enabledHttp->handle(new ServerRequest(
+            'GET',
+            sprintf('/api/v1/content/content/article/%s', rawurlencode($enabledSetup['article_id'])),
+        ));
+        self::assertSame(200, $anonGetEnabled->getStatusCode(), (string) $anonGetEnabled->getBody());
+
+        $enabledListAudit = $enabledAudit->query(new AuditQuery(limit: 100, operation: 'entity.list'));
+        self::assertSame(1, $enabledListAudit->total);
+        self::assertTrue($enabledListAudit->records[0]->success);
+        self::assertSame(AuthenticatedActor::ANONYMOUS_ACTOR_ID, $enabledListAudit->records[0]->actorId);
+        self::assertSame(ActorType::Human, $enabledListAudit->records[0]->actorType);
+
+        $enabledGetAudit = $enabledAudit->query(new AuditQuery(limit: 100, operation: 'entity.get'));
+        self::assertSame(1, $enabledGetAudit->total);
+        self::assertTrue($enabledGetAudit->records[0]->success);
+        self::assertSame(AuthenticatedActor::ANONYMOUS_ACTOR_ID, $enabledGetAudit->records[0]->actorId);
+        self::assertSame(ActorType::Human, $enabledGetAudit->records[0]->actorType);
+    }
+
+    public function testSqliteCrossBootIdempotencyReplayAndInputHashMismatchRejection(): void
+    {
+        if (!extension_loaded('pdo_sqlite')) {
+            self::markTestSkipped('ext-pdo_sqlite is not loaded in this PHP environment.');
+        }
+
+        $dsn = 'sqlite:' . $this->tempDir . '/var/idempotency-e2e.sqlite';
+        $config = new AppConfig(
+            projectRoot: $this->tempDir,
+            dsn: $dsn,
+            configSyncDir: $this->tempDir . '/config/sync',
+            logging: self::testLogging(),
+        );
+
+        // Boot 1: install schemas (including phrame_idempotency_records) and execute a live operation with idempotency_key
+        $kernel1 = AppBootstrap::boot($config);
+        $container1 = $kernel1->container();
+        $cli1 = $container1->get(CliApplication::class);
+        $connection1 = $container1->get(ConnectionInterface::class);
+        $idempotencyStore1 = $container1->get(IdempotencyStoreInterface::class);
+        $authenticator1 = $container1->get(TokenAuthenticatorInterface::class);
+        $bus1 = $container1->get(OperationBus::class);
+        self::assertInstanceOf(CliApplication::class, $cli1);
+        self::assertInstanceOf(ConnectionInterface::class, $connection1);
+        self::assertInstanceOf(DatabaseIdempotencyStore::class, $idempotencyStore1);
+        self::assertInstanceOf(TokenAuthenticatorInterface::class, $authenticator1);
+        self::assertInstanceOf(OperationBus::class, $bus1);
+
+        $installPayload = $this->runSiteInstallJson($cli1, [
+            '--admin-password=IdempotencyPass123!',
+            '--issue-agent-token',
+            '--agent-name=idem-worker',
+            '--agent-scopes=*',
+        ]);
+        self::assertIsArray($installPayload['schemas_installed']);
+        self::assertContains(IdempotencySchemaInstaller::DEFAULT_TABLE, $installPayload['schemas_installed']);
+        self::assertTrue($connection1->schema()->hasTable(IdempotencySchemaInstaller::DEFAULT_TABLE));
+
+        self::assertIsArray($installPayload['agent_token']);
+        $plaintextToken = $installPayload['agent_token']['plaintext_token'];
+        self::assertIsString($plaintextToken);
+        $actor1 = $authenticator1->authenticate($plaintextToken);
+
+        $this->provisionArticleSchema($bus1, $actor1);
+
+        $idempotencyKey = 'idem-cross-boot-' . bin2hex(random_bytes(8));
+        $originalInput = [
+            'entity_type' => 'content',
+            'bundle' => 'article',
+            'fields' => [
+                'title' => 'Persistent Idempotent Article',
+            ],
+        ];
+
+        $firstResult = $bus1->execute(new OperationRequest(
+            operation: 'entity.create',
+            input: $originalInput,
+            context: new ExecutionContext(
+                actor: $actor1,
+                correlationId: bin2hex(random_bytes(8)),
+                idempotencyKey: $idempotencyKey,
+            ),
+        ));
+        self::assertIsArray($firstResult->data['entity'] ?? null);
+        $createdId = $firstResult->data['entity']['id'] ?? null;
+        self::assertIsString($createdId);
+
+        // Boot 2: brand-new Kernel instance backed by the same SQLite database (simulates PHP-FPM / CLI process boundary)
+        $kernel2 = AppBootstrap::boot($config);
+        $container2 = $kernel2->container();
+        $idempotencyStore2 = $container2->get(IdempotencyStoreInterface::class);
+        $authenticator2 = $container2->get(TokenAuthenticatorInterface::class);
+        $bus2 = $container2->get(OperationBus::class);
+        self::assertInstanceOf(DatabaseIdempotencyStore::class, $idempotencyStore2);
+        self::assertInstanceOf(TokenAuthenticatorInterface::class, $authenticator2);
+        self::assertInstanceOf(OperationBus::class, $bus2);
+
+        $actor2 = $authenticator2->authenticate($plaintextToken);
+
+        // Re-running with the same idempotency_key + identical input replays the original OperationResult without duplicating
+        $replayedResult = $bus2->execute(new OperationRequest(
+            operation: 'entity.create',
+            input: $originalInput,
+            context: new ExecutionContext(
+                actor: $actor2,
+                correlationId: bin2hex(random_bytes(8)),
+                idempotencyKey: $idempotencyKey,
+            ),
+        ));
+        self::assertSame($firstResult->data, $replayedResult->data);
+        self::assertSame($createdId, $replayedResult->data['entity']['id'] ?? null);
+
+        $listAfterReplay = $bus2->execute(new OperationRequest(
+            operation: 'entity.list',
+            input: [
+                'entity_type' => 'content',
+                'bundle' => 'article',
+            ],
+            context: new ExecutionContext(
+                actor: $actor2,
+                correlationId: bin2hex(random_bytes(8)),
+            ),
+        ));
+        self::assertSame(1, $listAfterReplay->data['total'] ?? null);
+
+        // Re-running with the same idempotency_key + different input MUST reject with IdempotencyConflictException
+        try {
+            $bus2->execute(new OperationRequest(
+                operation: 'entity.create',
+                input: [
+                    'entity_type' => 'content',
+                    'bundle' => 'article',
+                    'fields' => [
+                        'title' => 'Conflicting Input Payload',
+                    ],
+                ],
+                context: new ExecutionContext(
+                    actor: $actor2,
+                    correlationId: bin2hex(random_bytes(8)),
+                    idempotencyKey: $idempotencyKey,
+                ),
+            ));
+            self::fail('Expected IdempotencyConflictException when reusing idempotency_key with different input.');
+        } catch (IdempotencyConflictException $e) {
+            self::assertStringContainsString($idempotencyKey, $e->getMessage());
+        }
+
+        $listAfterConflict = $bus2->execute(new OperationRequest(
+            operation: 'entity.list',
+            input: [
+                'entity_type' => 'content',
+                'bundle' => 'article',
+            ],
+            context: new ExecutionContext(
+                actor: $actor2,
+                correlationId: bin2hex(random_bytes(8)),
+            ),
+        ));
+        self::assertSame(1, $listAfterConflict->data['total'] ?? null);
+    }
+
+    public function testSqliteCrossBootAuditReadsToggleControlsAnonymousContentReads(): void
+    {
+        if (!extension_loaded('pdo_sqlite')) {
+            self::markTestSkipped('ext-pdo_sqlite is not loaded in this PHP environment.');
+        }
+
+        $dsn = 'sqlite:' . $this->tempDir . '/var/audit-reads-e2e.sqlite';
+
+        // Boot 1: PHRAME_AUDIT_READS=0 (default)
+        $kernelDisabled = AppBootstrap::boot(AppConfig::fromEnvironment($this->tempDir, [
+            'PHRAME_DSN' => $dsn,
+            'PHRAME_CONFIG_SYNC_DIR' => $this->tempDir . '/config/sync',
+            'PHRAME_AUDIT_READS' => '0',
+            'PHRAME_LOG_SINKS' => 'null',
+            'PHRAME_LOG_REGISTER_ERROR_HANDLERS' => '0',
+        ]));
+        $container1 = $kernelDisabled->container();
+        $setup = $this->seedPublishedArticleSite($container1);
+        $audit1 = $container1->get(AuditRepositoryInterface::class);
+        $http1 = $container1->get(HttpKernel::class);
+        self::assertInstanceOf(AuditRepositoryInterface::class, $audit1);
+        self::assertInstanceOf(HttpKernel::class, $http1);
+
+        self::assertGreaterThanOrEqual(1, $audit1->query(new AuditQuery(limit: 100, operation: 'entity.create'))->total);
+        self::assertSame(0, $audit1->query(new AuditQuery(limit: 100, operation: 'entity.list'))->total);
+        self::assertSame(0, $audit1->query(new AuditQuery(limit: 100, operation: 'entity.get'))->total);
+
+        $listResp1 = $http1->handle(new ServerRequest('GET', '/api/v1/content/content/article'));
+        self::assertSame(200, $listResp1->getStatusCode(), (string) $listResp1->getBody());
+        $getResp1 = $http1->handle(new ServerRequest(
+            'GET',
+            sprintf('/api/v1/content/content/article/%s', rawurlencode($setup['article_id'])),
+        ));
+        self::assertSame(200, $getResp1->getStatusCode(), (string) $getResp1->getBody());
+
+        self::assertSame(0, $audit1->query(new AuditQuery(limit: 100, operation: 'entity.list'))->total);
+        self::assertSame(0, $audit1->query(new AuditQuery(limit: 100, operation: 'entity.get'))->total);
+
+        // Denied read is still audited when PHRAME_AUDIT_READS=0
+        $deniedResp = $http1->handle(
+            (new ServerRequest('GET', '/api/v1/content/content/article'))
+                ->withHeader('Authorization', 'Bearer ' . $setup['denied_token']),
+        );
+        self::assertSame(403, $deniedResp->getStatusCode(), (string) $deniedResp->getBody());
+        $deniedAudit = $audit1->query(new AuditQuery(limit: 100, operation: 'entity.list'));
+        self::assertSame(1, $deniedAudit->total);
+        self::assertFalse($deniedAudit->records[0]->success);
+
+        // Boot 2: separate Kernel on the same SQLite DB with PHRAME_AUDIT_READS=1
+        $kernelEnabled = AppBootstrap::boot(AppConfig::fromEnvironment($this->tempDir, [
+            'PHRAME_DSN' => $dsn,
+            'PHRAME_CONFIG_SYNC_DIR' => $this->tempDir . '/config/sync',
+            'PHRAME_AUDIT_READS' => '1',
+            'PHRAME_LOG_SINKS' => 'null',
+            'PHRAME_LOG_REGISTER_ERROR_HANDLERS' => '0',
+        ]));
+        $container2 = $kernelEnabled->container();
+        $audit2 = $container2->get(AuditRepositoryInterface::class);
+        $http2 = $container2->get(HttpKernel::class);
+        self::assertInstanceOf(AuditRepositoryInterface::class, $audit2);
+        self::assertInstanceOf(HttpKernel::class, $http2);
+
+        $listResp2 = $http2->handle(new ServerRequest('GET', '/api/v1/content/content/article'));
+        self::assertSame(200, $listResp2->getStatusCode(), (string) $listResp2->getBody());
+        $getResp2 = $http2->handle(new ServerRequest(
+            'GET',
+            sprintf('/api/v1/content/content/article/%s', rawurlencode($setup['article_id'])),
+        ));
+        self::assertSame(200, $getResp2->getStatusCode(), (string) $getResp2->getBody());
+
+        $listAuditAfter = $audit2->query(new AuditQuery(limit: 100, operation: 'entity.list'));
+        self::assertSame(2, $listAuditAfter->total);
+        $anonListRecords = array_values(array_filter(
+            $listAuditAfter->records,
+            static fn($record): bool => $record->success && $record->actorId === AuthenticatedActor::ANONYMOUS_ACTOR_ID,
+        ));
+        self::assertCount(1, $anonListRecords);
+
+        $getAuditAfter = $audit2->query(new AuditQuery(limit: 100, operation: 'entity.get'));
+        self::assertSame(1, $getAuditAfter->total);
+        self::assertTrue($getAuditAfter->records[0]->success);
+        self::assertSame(AuthenticatedActor::ANONYMOUS_ACTOR_ID, $getAuditAfter->records[0]->actorId);
+        self::assertSame(ActorType::Human, $getAuditAfter->records[0]->actorType);
+    }
+
+    /**
+     * @return array{article_id: string, denied_token: string}
+     */
+    private function seedPublishedArticleSite(ContainerInterface $container): array
+    {
+        $cli = $container->get(CliApplication::class);
+        $authenticator = $container->get(TokenAuthenticatorInterface::class);
+        $bus = $container->get(OperationBus::class);
+        $roles = $container->get(RoleRepositoryInterface::class);
+        $tokenManager = $container->get(AgentTokenManager::class);
+        self::assertInstanceOf(CliApplication::class, $cli);
+        self::assertInstanceOf(TokenAuthenticatorInterface::class, $authenticator);
+        self::assertInstanceOf(OperationBus::class, $bus);
+        self::assertInstanceOf(RoleRepositoryInterface::class, $roles);
+        self::assertInstanceOf(AgentTokenManager::class, $tokenManager);
+
+        $installPayload = $this->runSiteInstallJson($cli, [
+            '--admin-password=AuditTogglePass123!',
+            '--issue-agent-token',
+            '--agent-name=audit-seeder',
+            '--agent-scopes=*',
+        ]);
+        self::assertIsArray($installPayload['admin_user']);
+        $adminUserId = $installPayload['admin_user']['id'];
+        self::assertIsString($adminUserId);
+        self::assertIsArray($installPayload['agent_token']);
+        $adminToken = $installPayload['agent_token']['plaintext_token'];
+        self::assertIsString($adminToken);
+        $actor = $authenticator->authenticate($adminToken);
+
+        $this->provisionArticleSchema($bus, $actor);
+
+        $created = $bus->execute(new OperationRequest(
+            operation: 'entity.create',
+            input: [
+                'entity_type' => 'content',
+                'bundle' => 'article',
+                'fields' => [
+                    'title' => 'Public Welcome Post',
+                ],
+            ],
+            context: new ExecutionContext(
+                actor: $actor,
+                correlationId: bin2hex(random_bytes(8)),
+            ),
+        ));
+        self::assertIsArray($created->data['entity'] ?? null);
+        $articleId = $created->data['entity']['id'] ?? null;
+        self::assertIsString($articleId);
+
+        $bus->execute(new OperationRequest(
+            operation: 'entity.transition',
+            input: [
+                'id' => $articleId,
+                'state' => 'published',
+            ],
+            context: new ExecutionContext(
+                actor: $actor,
+                correlationId: bin2hex(random_bytes(8)),
+            ),
+        ));
+
+        $roles->save(new Role(
+            id: AuthenticatedActor::ANONYMOUS_ROLE_ID,
+            name: 'anonymous',
+            label: 'Anonymous',
+            permissions: ['entity.content.article.read_published'],
+        ));
+
+        $deniedToken = $tokenManager->issue(
+            name: 'no-content-read-bot',
+            scopes: ['schema.read'],
+            onBehalfOf: $adminUserId,
+        )->plaintextToken;
+
+        return [
+            'article_id' => $articleId,
+            'denied_token' => $deniedToken,
+        ];
+    }
+
+    private function provisionArticleSchema(OperationBus $bus, ActorInterface $actor): void
+    {
+        $bus->execute(new OperationRequest(
+            operation: 'entity_type.create',
+            input: [
+                'id' => 'content',
+                'label' => 'Content',
+            ],
+            context: new ExecutionContext(
+                actor: $actor,
+                correlationId: bin2hex(random_bytes(8)),
+            ),
+        ));
+
+        $bus->execute(new OperationRequest(
+            operation: 'bundle.create',
+            input: [
+                'entity_type' => 'content',
+                'id' => 'article',
+                'label' => 'Article',
+            ],
+            context: new ExecutionContext(
+                actor: $actor,
+                correlationId: bin2hex(random_bytes(8)),
+            ),
+        ));
+
+        $bus->execute(new OperationRequest(
+            operation: 'field_storage.create',
+            input: [
+                'entity_type' => 'content',
+                'name' => 'title',
+                'type' => 'string',
+            ],
+            context: new ExecutionContext(
+                actor: $actor,
+                correlationId: bin2hex(random_bytes(8)),
+            ),
+        ));
+
+        $bus->execute(new OperationRequest(
+            operation: 'field_instance.attach',
+            input: [
+                'entity_type' => 'content',
+                'bundle' => 'article',
+                'field_name' => 'title',
+                'label' => 'Title',
+                'required' => true,
+            ],
+            context: new ExecutionContext(
+                actor: $actor,
+                correlationId: bin2hex(random_bytes(8)),
+            ),
+        ));
     }
 
     private static function testLogging(): LoggingConfig

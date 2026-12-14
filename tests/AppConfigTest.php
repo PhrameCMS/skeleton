@@ -27,6 +27,7 @@ final class AppConfigTest extends TestCase
         self::assertSame('sqlite:/srv/phrame/var/phrame.sqlite', $config->dsn);
         self::assertSame('/srv/phrame/config/sync', $config->configSyncDir);
         self::assertFalse($config->debug);
+        self::assertFalse($config->auditReads);
         self::assertSame(100, $config->mcpAuditDefaultLimit);
         self::assertFalse($config->adminSecureCookie);
         self::assertNull($config->adminTemplatesDir);
@@ -59,6 +60,7 @@ final class AppConfigTest extends TestCase
             'PHRAME_DSN' => '  memory://  ',
             'PHRAME_CONFIG_SYNC_DIR' => '  /etc/phrame/sync  ',
             'PHRAME_DEBUG' => '1',
+            'PHRAME_AUDIT_READS' => '1',
             'PHRAME_MCP_AUDIT_DEFAULT_LIMIT' => '250',
             'PHRAME_ADMIN_SECURE_COOKIE' => '1',
             'PHRAME_ADMIN_TEMPLATES_DIR' => '  /etc/phrame/templates/admin  ',
@@ -72,6 +74,7 @@ final class AppConfigTest extends TestCase
         self::assertSame('memory://', $config->dsn);
         self::assertSame('/etc/phrame/sync', $config->configSyncDir);
         self::assertTrue($config->debug);
+        self::assertTrue($config->auditReads);
         self::assertSame(250, $config->mcpAuditDefaultLimit);
         self::assertTrue($config->adminSecureCookie);
         self::assertSame('/etc/phrame/templates/admin', $config->adminTemplatesDir);
@@ -103,6 +106,7 @@ final class AppConfigTest extends TestCase
             'PHRAME_DSN' => '   ',
             'PHRAME_CONFIG_SYNC_DIR' => '',
             'PHRAME_DEBUG' => '',
+            'PHRAME_AUDIT_READS' => '   ',
             'PHRAME_MCP_AUDIT_DEFAULT_LIMIT' => '   ',
             'PHRAME_ADMIN_SECURE_COOKIE' => '',
             'PHRAME_ADMIN_TEMPLATES_DIR' => '   ',
@@ -126,6 +130,7 @@ final class AppConfigTest extends TestCase
         self::assertSame('sqlite:/srv/phrame/var/phrame.sqlite', $config->dsn);
         self::assertSame('/srv/phrame/config/sync', $config->configSyncDir);
         self::assertFalse($config->debug);
+        self::assertFalse($config->auditReads);
         self::assertSame(100, $config->mcpAuditDefaultLimit);
         self::assertFalse($config->adminSecureCookie);
         self::assertNull($config->adminTemplatesDir);
@@ -248,6 +253,14 @@ final class AppConfigTest extends TestCase
     }
 
     #[DataProvider('debugFlagProvider')]
+    public function testAuditReadsBooleanParsing(string $rawValue, bool $expected): void
+    {
+        $config = AppConfig::fromEnvironment('/srv/phrame', ['PHRAME_AUDIT_READS' => $rawValue]);
+
+        self::assertSame($expected, $config->auditReads);
+    }
+
+    #[DataProvider('debugFlagProvider')]
     public function testAdminSecureCookieBooleanParsing(string $rawValue, bool $expected): void
     {
         $config = AppConfig::fromEnvironment('/srv/phrame', ['PHRAME_ADMIN_SECURE_COOKIE' => $rawValue]);
@@ -287,6 +300,7 @@ final class AppConfigTest extends TestCase
         $config = new AppConfig('/srv/phrame', 'memory://', '/srv/phrame/config/sync');
 
         self::assertFalse($config->debug);
+        self::assertFalse($config->auditReads);
         self::assertSame(AppConfig::DEFAULT_MCP_AUDIT_LIMIT, $config->mcpAuditDefaultLimit);
         self::assertFalse($config->adminSecureCookie);
         self::assertNull($config->adminTemplatesDir);

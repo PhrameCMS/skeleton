@@ -41,6 +41,7 @@ final readonly class AppConfig
         public ?string $siteTemplatesDir = null,
         public ?string $siteAssetsDir = null,
         ?LoggingConfig $logging = null,
+        public bool $auditReads = false,
     ) {
         if (trim($this->projectRoot) === '') {
             throw new InvalidArgumentException('Project root path cannot be empty.');
@@ -140,6 +141,7 @@ final readonly class AppConfig
             : $pathPrefix . '/config/sync';
 
         $debug = self::parseBool($env['PHRAME_DEBUG'] ?? null);
+        $auditReads = self::parseBool($env['PHRAME_AUDIT_READS'] ?? null);
         $adminSecureCookie = self::parseBool($env['PHRAME_ADMIN_SECURE_COOKIE'] ?? null);
         $discoverComposerModules = self::parseBool($env['PHRAME_DISCOVER_COMPOSER_MODULES'] ?? null, default: true);
         $adminTemplatesDir = self::resolveOptionalDirectory(
@@ -211,6 +213,7 @@ final readonly class AppConfig
             siteTemplatesDir: $siteTemplatesDir,
             siteAssetsDir: $siteAssetsDir,
             logging: $logging,
+            auditReads: $auditReads,
         );
     }
 
