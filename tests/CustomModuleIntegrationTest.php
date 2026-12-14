@@ -316,6 +316,13 @@ final class CustomModuleIntegrationTest extends TestCase
             'Enriched summary for Widget Hat Pro',
             $apiGetDoc['data']['attributes']['summary'] ?? null,
         );
+        self::assertIsString($apiGetDoc['data']['attributes']['created_at'] ?? null);
+        self::assertIsString($apiGetDoc['data']['attributes']['updated_at'] ?? null);
+        self::assertArrayNotHasKey('createdAt', $apiGetDoc['data']['attributes']);
+        self::assertArrayNotHasKey('updatedAt', $apiGetDoc['data']['attributes']);
+        self::assertIsArray($apiGetDoc['data']['meta'] ?? null);
+        self::assertIsString($apiGetDoc['data']['meta']['revision_id'] ?? null);
+        self::assertArrayNotHasKey('revisionId', $apiGetDoc['data']['meta']);
 
         $apiCreateResponse = $httpKernel->handle(
             (new ServerRequest(
@@ -392,7 +399,8 @@ final class CustomModuleIntegrationTest extends TestCase
         self::assertSame('', $opCliStderr);
         $opCliPayload = $this->decodeJsonObject($opCliStdout);
         self::assertTrue($opCliPayload['ok']);
-        self::assertFalse($opCliPayload['dryRun']);
+        self::assertFalse($opCliPayload['dry_run']);
+        self::assertArrayNotHasKey('dryRun', $opCliPayload);
         self::assertNotNull($notes->findBySlug('cli-note'));
 
         // MCP `tools/call` dry_run: true (no persistence)

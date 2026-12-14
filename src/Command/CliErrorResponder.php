@@ -22,7 +22,7 @@ final class CliErrorResponder
         if ($output->isJsonMode()) {
             $output->json([
                 'ok' => false,
-                'exitCode' => $exitCode->value,
+                'exit_code' => $exitCode->value,
                 'error' => [
                     'code' => $code,
                     'type' => $type,

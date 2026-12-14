@@ -283,6 +283,8 @@ final class UserLoginCommandTest extends TestCase
         self::assertSame(ExitCode::ValidationError, $exitCode);
         $payload = $this->decodeJson($stdout);
         self::assertFalse($payload['ok']);
+        self::assertSame(ExitCode::ValidationError->value, $payload['exit_code']);
+        self::assertArrayNotHasKey('exitCode', $payload);
         self::assertIsArray($payload['error'] ?? null);
         self::assertSame('validation_error', $payload['error']['code'] ?? null);
         self::assertSame('cli_error', $payload['error']['type'] ?? null);
@@ -340,6 +342,8 @@ final class UserLoginCommandTest extends TestCase
         self::assertSame(ExitCode::ValidationError, $exitCode);
         $payload = $this->decodeJson($raw);
         self::assertFalse($payload['ok']);
+        self::assertSame(ExitCode::ValidationError->value, $payload['exit_code']);
+        self::assertArrayNotHasKey('exitCode', $payload);
         self::assertIsArray($payload['error'] ?? null);
         self::assertSame('validation_error', $payload['error']['code'] ?? null);
         self::assertSame('cli_error', $payload['error']['type'] ?? null);
