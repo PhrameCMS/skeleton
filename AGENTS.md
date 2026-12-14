@@ -1,6 +1,6 @@
 # AGENTS.md — PhrameCMS Site & Custom Module Builder Playbook
 
-This project is built on **PhrameCMS** (`phramecms/cms`: `core` + 12 official modules: `database`, `config`, `routing`, `user`, `entity`, `theme`, `form`, `proposal`, `api`, `mcp`, `cli`, `admin`) with thin application entrypoints:
+This project is built on **PhrameCMS** (`phramecms/cms`: `core` + 13 official modules: `logging`, `database`, `config`, `routing`, `user`, `entity`, `theme`, `form`, `proposal`, `api`, `mcp`, `cli`, `admin`) with thin application entrypoints:
 
 - `public/index.php` — PSR-7/PSR-15 HTTP SAPI entrypoint (Admin UI at `/admin`, REST API at `/api/v1`, OpenAPI 3.1 at `/api/v1/openapi.json`, Streamable HTTP MCP at `/mcp`)
 - `bin/phrame` — CLI binary (`site:install`, `schema:install`, `user:login`, `user:password`, `modules:list`, `op:list`, `op:describe`, `op:run`, `--json`)
@@ -24,7 +24,7 @@ Always choose the simplest mechanism that fits the requirement:
   - `bundle.create` — create or update a bundle (e.g. `article`, `product`) with default workflow state and `label_template`
   - `field_storage.create` — define reusable field storage using built-in field types (`string`, `text`, `integer`, `float`, `boolean`, `datetime`, `json`, `slug`, `url`, `email`, `color`, `entity_reference`)
   - `field_instance.attach` — attach a field to a bundle with label, description, `required`, `default_value`, `constraints`, and `api_visible`
-- You are managing **content, workflow transitions, roles, users, agent tokens, or Admin appearance** (`entity.*`, `config.*`, `role.*`, `user.*`, `agent_token.*`, `proposal.*`).
+- You are managing **content, workflow transitions, roles, users, agent tokens, operational logs, or Admin appearance** (`entity.*`, `config.*`, `role.*`, `user.*`, `agent_token.*`, `proposal.*`, `log.*`).
 - Run schema/config changes through CLI (`./bin/phrame op:run ...`), MCP (`tools/call`), or `/admin/schema`, then export to Git via `./bin/phrame op:run config.export --scopes=config.export`.
 
 ### Build a Custom PHP Module (`PhrameCms\Core\Contract\ModuleInterface`) when:
@@ -32,7 +32,7 @@ Always choose the simplest mechanism that fits the requirement:
 - You need **event/alter subscribers** reacting to entity saves/deletes/transitions, config changes, bundle JSON Schema compilation, or OpenAPI generation (`phrame.event_subscriber`).
 - You need custom **database tables** managed outside entity JSON payloads (`phrame.schema_installer`).
 - You need a new **structured field type** (`phrame.field_type`) and/or a custom **form widget** (`phrame.field_widget`).
-- You need custom **HTTP endpoints**, **PSR-15 middleware**, **public site themes/pages/forms** (`phrame.site_theme`, `HtmlResponderInterface`, `FormProcessor`), **Admin UI pages**, **Admin sidebar items**, **Admin themes/templates**, **CLI commands**, **config schemas**, or **MCP read-only resources**.
+- You need custom **HTTP endpoints**, **PSR-15 middleware**, **public site themes/pages/forms** (`phrame.site_theme`, `HtmlResponderInterface`, `FormProcessor`), **Admin UI pages**, **Admin sidebar items**, **Admin themes/templates**, **CLI commands**, **config schemas**, **logging handlers/processors** (`phrame.log_handler`, `phrame.log_processor`), or **MCP read-only resources**.
 
 ---
 
@@ -94,6 +94,7 @@ final readonly class CatalogModule implements ModuleInterface
 ```
 
 Official module names for `dependencies()`:
+- `LoggingModule::NAME` (`phrame.logging`)
 - `DatabaseModule::NAME` (`phrame.database`)
 - `ConfigModule::NAME` (`phrame.config`)
 - `RoutingModule::NAME` (`phrame.routing`)
@@ -143,6 +144,8 @@ Register services via `$builder->autowire(MyService::class, [<TAG_CONSTANT>])` o
 | :--- | :--- | :--- | :--- |
 | `phrame.operation` | `PhrameCms\Core\Operation\OperationRegistry::OPERATION_TAG` | `PhrameCms\Core\Contract\OperationInterface` | Unified business operation via `OperationBus` (JSON Schema validation, RBAC, audit log, idempotency, dry-run); auto-exposed in CLI (`op:list`, `op:describe`, `op:run`), MCP (`tools/list`, `tools/call`), and Change Proposals (`proposal.create` -> `proposal.approve` when `mutatesState: true` & `supportsDryRun: true`). |
 | `phrame.event_subscriber` | `PhrameCms\Core\Contract\EventSubscriberInterface::SERVICE_TAG` | `PhrameCms\Core\Contract\EventSubscriberInterface` | Subscribes (`EventSubscription`) to PSR-14 domain events & `AlterEvent` hooks: `ConfigChangedEvent`, `BundleSchemaAlterEvent`, `OpenApiAlterEvent`, `EntityPreSaveEvent`, `EntityPostSaveEvent`, `EntityPreDeleteEvent`, `EntityPostDeleteEvent`, `EntityTransitionedEvent`. |
+| `phrame.log_handler` | `PhrameCms\Logging\Contract\LogHandlerProviderInterface::SERVICE_TAG` | `PhrameCms\Logging\Contract\LogHandlerProviderInterface` | Attaches custom Monolog handlers (e.g., Sentry, Datadog, Loki, Slack) per channel in `MonologChannelFactory` (wrapped in fault-tolerant error isolation). |
+| `phrame.log_processor` | `PhrameCms\Logging\Contract\LogProcessorProviderInterface::SERVICE_TAG` | `PhrameCms\Logging\Contract\LogProcessorProviderInterface` | Attaches custom Monolog record processors per channel (wrapped in fault-tolerant isolation and executed before final-stage `SecretRedactionProcessor`). |
 | `phrame.schema_installer` | `PhrameCms\Database\Contract\SchemaInstallerInterface::SERVICE_TAG` | `PhrameCms\Database\Contract\SchemaInstallerInterface` | Idempotent DB table creation via `SchemaInstallRunner::installAll()` during `./bin/phrame site:install` and `./bin/phrame schema:install`. |
 | `phrame.field_type` | `PhrameCms\Entity\Contract\FieldTypeInterface::SERVICE_TAG` | `PhrameCms\Entity\Contract\FieldTypeInterface` | Custom field type usable in `field_storage.create`, compiled into Bundle JSON Schema, validated & normalized/denormalized across API, MCP, CLI, and Admin. |
 | `phrame.route_provider` | `PhrameCms\Routing\Contract\RouteProviderInterface::SERVICE_TAG` | `PhrameCms\Routing\Contract\RouteProviderInterface` | Registers PSR-7 HTTP `Route` definitions in `RouteCollection` dispatched by `HttpKernel`. |
@@ -203,7 +206,7 @@ Register services via `$builder->autowire(MyService::class, [<TAG_CONSTANT>])` o
 - Apply atomically (with rollback snapshot): `./bin/phrame op:run config.import --scopes=config.import`
 
 ### Self-Contained Testing
-- Boot the full stack in-process via `AppBootstrap::boot(new AppConfig(projectRoot: $tempDir, dsn: 'memory://', configSyncDir: $tempDir . '/config/sync', debug: false, discoverComposerModules: false))` (zero external database servers required).
+- Boot the full stack in-process via `AppBootstrap::boot(new AppConfig(projectRoot: $tempDir, dsn: 'memory://', configSyncDir: $tempDir . '/config/sync', debug: false, discoverComposerModules: false, logging: new LoggingConfig(sinks: [LogSink::Null], registerErrorHandlers: false)))` using `PhrameCms\Logging\Config\LoggingConfig` and `PhrameCms\Logging\Config\LogSink` (zero external database servers required). Always set `registerErrorHandlers: false` (or pass `'PHRAME_LOG_REGISTER_ERROR_HANDLERS' => '0'` and `'PHRAME_LOG_SINKS' => 'null'` when calling `AppConfig::fromEnvironment()`; `phpunit.xml.dist` also sets `PHRAME_LOG_REGISTER_ERROR_HANDLERS=0`) so `LoggingModule` does not register a global PHP error handler that triggers PHPUnit risky-test warnings or emits stray log files.
 - For SQLite-specific tests, guard with `if (!extension_loaded('pdo_sqlite')) { self::markTestSkipped(...); }` and write SQLite files strictly inside a per-test `sys_get_temp_dir()` folder cleaned up in `tearDown()`.
 - Exercise custom modules end-to-end through `CliApplication`, `HttpKernel`, `OperationBus`, and `McpServerInterface` (see `tests/AppBootstrapTest.php` and `tests/Fixtures/FullStackCustomModule.php` for patterns).
 
@@ -213,7 +216,7 @@ Register services via `$builder->autowire(MyService::class, [<TAG_CONSTANT>])` o
 
 - **PHP `^8.5`** with `declare(strict_types=1);` in every PHP file.
 - **PSR-4 namespaces**: `App\` -> `src/`, `Modules\` -> `modules/`, `App\Tests\` -> `tests/`.
-- **Secret hygiene**: Never commit `.env`, SQLite files (`var/*.sqlite`), real passwords, or API/agent tokens.
+- **Secret hygiene**: Never commit `.env`, SQLite files (`var/*.sqlite`), runtime logs (`var/log/`), real passwords, or API/agent tokens.
 - **No direct Twig leaks**: Keep Twig strictly encapsulated inside `phramecms/theme`'s `TwigTemplateRenderer` (use `PhrameCms\Theme\Contract\TemplateRendererInterface`, `HtmlResponderInterface`, `AdminResponderInterface`, `TemplateFilterProviderInterface`, and `@namespace/...` templates; never depend on `Twig\Environment` in module contracts).
 - **Mandatory verification before committing**:
   ```bash

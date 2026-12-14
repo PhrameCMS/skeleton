@@ -10,7 +10,7 @@
 
 Runnable PHP 8.5 starter project template for **PhrameCMS** (`composer create-project phramecms/skeleton`).
 
-Requires the [`phramecms/cms`](https://github.com/PhrameCMS/cms) metapackage (bundling `core` and all 12 official modules) and provides thin, production-safe entrypoints to run a live PhrameCMS instance:
+Requires the [`phramecms/cms`](https://github.com/PhrameCMS/cms) metapackage (bundling `core` and all 13 official modules) and provides thin, production-safe entrypoints to run a live PhrameCMS instance:
 
 - `public/index.php` — PSR-7/PSR-15 HTTP SAPI entrypoint (Admin UI at `/admin`, Headless REST API, OpenAPI 3.1, Streamable HTTP MCP)
 - `bin/phrame` — Structured CLI binary (`site:install`, `schema:install`, `user:login`, `user:password`, `modules:list`, `op:list`, `op:describe`, `op:run`, `--json`)
@@ -432,6 +432,15 @@ Add `--json` to any command for structured JSON output, or `--actor-id=<admin-us
 | `PHRAME_MCP_AUDIT_DEFAULT_LIMIT` | `100` | Default entry limit returned by MCP audit resources |
 | `PHRAME_HTTP_PORT` | `8080` | Host port bound by `nginx` in `docker-dev/compose.yaml` |
 | `PHRAME_BASE_URL` | `http://127.0.0.1:<PHRAME_HTTP_PORT>` | Optional public base URL used by CLI commands such as `user:login` |
+| `PHRAME_LOG_SINKS` | `stderr,file` | Comma-separated operational log sinks (`stderr`, `file`, `syslog`, `db`, `null`; `stdout` is strictly prohibited). Set `stderr` in read-only containers (Docker/Kubernetes) |
+| `PHRAME_LOG_LEVEL` | `info` (`debug` when unset and `PHRAME_DEBUG=1`) | Minimum PSR-3 log level (`debug`, `info`, `notice`, `warning`, `error`, `critical`, `alert`, `emergency`) |
+| `PHRAME_LOG_FORMAT` | `auto` | Stderr formatter (`auto`: `line` when `PHRAME_DEBUG=1`, `json` otherwise; `json`; or `line`; the `file` sink always writes JSONL) |
+| `PHRAME_LOG_DIR` | `<project-root>/var/log` | Directory for daily rotating JSONL log files when the `file` sink is enabled (must stay outside `public/`) |
+| `PHRAME_LOG_MAX_FILES` | `7` | Number of daily rotated JSONL log files to retain (`1`–`365`) |
+| `PHRAME_LOG_FINGERS_CROSSED` | `0` | Buffer lower-level records and flush only when an error occurs (`1`/`true` or `0`/`false`) |
+| `PHRAME_LOG_DB_LEVEL` | `warning` | Minimum PSR-3 log level for the opt-in `db` sink (`phrame_log_entries`) |
+| `PHRAME_LOG_DB_MAX_ROWS` | `5000` | Maximum retained rows in `phrame_log_entries` when the `db` sink is enabled (`100`–`100000`) |
+| `PHRAME_LOG_REGISTER_ERROR_HANDLERS` | `1` (`0` in `phpunit.xml.dist`) | Register PHP error and fatal shutdown handlers on the `php` channel (`0`/`false` in PHPUnit / test harnesses to avoid risky error-handler warnings) |
 | `PHRAME_UID` | `1000` (host `id -u` via `bin/dev`) | Non-root UID used by the `php` container in `docker-dev/compose.yaml` |
 | `PHRAME_GID` | `1000` (host `id -g` via `bin/dev`) | Non-root GID used by the `php` container in `docker-dev/compose.yaml` |
 | `PHRAME_DB_NAME` | `phrame` | Local Docker dev database name for Postgres/MariaDB overlays |
@@ -449,7 +458,7 @@ Process environment variables always take precedence over values in `.env`.
 - **Secure Admin UI cookies over HTTPS**: Set `PHRAME_ADMIN_SECURE_COOKIE=1` in HTTPS production deployments (especially behind TLS-terminating reverse proxies) so `/admin` session cookies always carry the `Secure` attribute.
 - **Multi-worker database**: Use PostgreSQL (`pgsql://...`) or MySQL/MariaDB (`mysql://...`) via `PHRAME_DSN` for concurrent multi-worker deployments instead of local SQLite.
 - **Authorization header forwarding**: Under Nginx + PHP-FPM, forward the `Authorization` header cleanly with `fastcgi_param HTTP_AUTHORIZATION $http_authorization if_not_empty;` so public endpoints remain accessible and Bearer Agent Tokens authenticate properly.
-- **Least-privilege tokens & secret hygiene**: Issue narrowly scoped AI Agent Tokens per client, rotate/revoke unused tokens, and never commit `.env`, SQLite files (`var/*.sqlite`), or real credentials to version control.
+- **Least-privilege tokens & secret hygiene**: Issue narrowly scoped AI Agent Tokens per client, rotate/revoke unused tokens, and never commit `.env`, SQLite files (`var/*.sqlite`), runtime logs (`var/log/`), or real credentials to version control.
 
 ---
 
