@@ -52,6 +52,7 @@ final class SiteInstallCommandTest extends TestCase
         'phrame_sessions',
         'phrame_user_one_time_tokens',
         'phrame_log_entries',
+        'phrame_idempotency_records',
         'phrame_entities',
         'phrame_entity_revisions',
         'phrame_entity_references',
@@ -113,10 +114,11 @@ final class SiteInstallCommandTest extends TestCase
         self::assertTrue($payload['ok']);
         self::assertSame(self::EXPECTED_TABLES, $payload['schemas_installed']);
         self::assertSame(
-            ['phrame.config', 'phrame.user', 'phrame.logging', 'phrame.entity', 'phrame.proposal'],
+            ['phrame.config', 'phrame.user', 'phrame.logging', 'phrame.database.idempotency', 'phrame.entity', 'phrame.proposal'],
             $payload['schema_installers'],
         );
         self::assertIsArray($payload['tables_by_installer']);
+        self::assertSame(['phrame_idempotency_records'], $payload['tables_by_installer']['phrame.database.idempotency'] ?? null);
         self::assertSame(['phrame_proposals'], $payload['tables_by_installer']['phrame.proposal'] ?? null);
         self::assertFalse($payload['modules_config_created']);
         self::assertTrue($payload['admin_created']);
@@ -281,7 +283,8 @@ final class SiteInstallCommandTest extends TestCase
         $payload = $this->decodeJson($stdout);
         self::assertFalse($payload['admin_created']);
         self::assertIsArray($payload['admin_user']);
-        self::assertSame([SiteInstallCommand::ADMIN_ROLE_ID], $payload['admin_user']['roleIds']);
+        self::assertSame([SiteInstallCommand::ADMIN_ROLE_ID], $payload['admin_user']['role_ids']);
+        self::assertArrayNotHasKey('roleIds', $payload['admin_user']);
 
         $reloaded = $users->findByUsername('admin');
         self::assertNotNull($reloaded);
@@ -401,7 +404,8 @@ final class SiteInstallCommandTest extends TestCase
 
         $payload = $this->decodeJson($stdout);
         self::assertFalse($payload['ok']);
-        self::assertSame(2, $payload['exitCode']);
+        self::assertSame(2, $payload['exit_code']);
+        self::assertArrayNotHasKey('exitCode', $payload);
     }
 
     public function testAcceptsMinimumEightCharAdminPasswordAndRejectsDuplicateAdminEmail(): void
@@ -440,7 +444,8 @@ final class SiteInstallCommandTest extends TestCase
         self::assertSame(ExitCode::ValidationError, $dupExit);
         $dupPayload = $this->decodeJson($dupStdout);
         self::assertFalse($dupPayload['ok']);
-        self::assertSame(2, $dupPayload['exitCode']);
+        self::assertSame(2, $dupPayload['exit_code']);
+        self::assertArrayNotHasKey('exitCode', $dupPayload);
         self::assertIsArray($dupPayload['error'] ?? null);
         self::assertSame('validation_error', $dupPayload['error']['code'] ?? null);
         self::assertSame(ValidationException::class, $dupPayload['error']['type'] ?? null);

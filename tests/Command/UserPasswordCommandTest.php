@@ -253,7 +253,8 @@ final class UserPasswordCommandTest extends TestCase
         self::assertSame(ExitCode::NotFound, $notFoundJsonExit);
         $notFoundPayload = $this->decodeJson($notFoundJsonOut);
         self::assertFalse($notFoundPayload['ok']);
-        self::assertSame(4, $notFoundPayload['exitCode']);
+        self::assertSame(4, $notFoundPayload['exit_code']);
+        self::assertArrayNotHasKey('exitCode', $notFoundPayload);
         self::assertIsArray($notFoundPayload['error'] ?? null);
         self::assertSame('not_found', $notFoundPayload['error']['code'] ?? null);
         self::assertSame('cli_error', $notFoundPayload['error']['type'] ?? null);
@@ -269,6 +270,8 @@ final class UserPasswordCommandTest extends TestCase
         self::assertSame(ExitCode::ValidationError, $missingSourceExit);
         $missingSourcePayload = $this->decodeJson($missingSourceOut);
         self::assertFalse($missingSourcePayload['ok']);
+        self::assertSame(2, $missingSourcePayload['exit_code']);
+        self::assertArrayNotHasKey('exitCode', $missingSourcePayload);
         self::assertIsArray($missingSourcePayload['error'] ?? null);
         self::assertSame('validation_error', $missingSourcePayload['error']['code'] ?? null);
         self::assertSame('cli_error', $missingSourcePayload['error']['type'] ?? null);
