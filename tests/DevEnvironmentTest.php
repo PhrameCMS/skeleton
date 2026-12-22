@@ -252,6 +252,7 @@ final class DevEnvironmentTest extends TestCase
     {
         $nginxConf = file_get_contents($this->projectRoot . '/docker-dev/nginx/default.conf');
         self::assertIsString($nginxConf);
+        self::assertStringContainsString('server_tokens off;', $nginxConf);
         self::assertStringContainsString('root /app/public;', $nginxConf);
         self::assertStringContainsString('try_files $uri /index.php$is_args$args;', $nginxConf);
         self::assertStringContainsString('fastcgi_pass php:9000;', $nginxConf);
@@ -319,6 +320,30 @@ final class DevEnvironmentTest extends TestCase
         self::assertStringContainsString('composer:2', $dockerfile);
         self::assertStringContainsString('error_log = /proc/self/fd/2', $dockerfile);
         self::assertStringContainsString('access.log = /proc/self/fd/2', $dockerfile);
+        self::assertStringContainsString('expose_php = Off', $dockerfile);
+    }
+
+    public function testPhpDockerfileDisablesExposePhpIniDirective(): void
+    {
+        $dockerfile = file_get_contents($this->projectRoot . '/docker-dev/php/Dockerfile');
+        self::assertIsString($dockerfile);
+
+        $withoutComments = preg_replace('/^\s*#.*$/m', '', $dockerfile);
+        self::assertIsString($withoutComments);
+
+        $normalized = preg_replace('/\\\\\r?\n/', ' ', $withoutComments);
+        self::assertIsString($normalized);
+
+        self::assertMatchesRegularExpression(
+            '/expose_php\s*=\s*Off\b[^>]*>\s*(?:\$PHP_INI_DIR|\$\{PHP_INI_DIR\}|\/usr\/local\/etc\/php)\/conf\.d\/[^\s;&|]+\.ini\b/i',
+            $normalized,
+            'Expected docker-dev/php/Dockerfile to write "expose_php = Off" into a PHP conf.d/*.ini file.',
+        );
+        self::assertDoesNotMatchRegularExpression(
+            '/\bexpose_php\s*=\s*(?:On|1|true)\b/i',
+            $normalized,
+            'docker-dev/php/Dockerfile must not enable expose_php.',
+        );
     }
 
     public function testPhpDockerfileInstallsRuntimeBashPackage(): void
