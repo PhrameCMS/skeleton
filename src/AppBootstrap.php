@@ -37,7 +37,7 @@ use SensitiveParameter;
 final class AppBootstrap
 {
     /**
-     * Boots the PhrameCMS Kernel with all 13 official modules, AppModule,
+     * Boots the PhrameCMS Kernel with all official modules, AppModule,
      * declaratively discovered modules (Composer `extra.phramecms.modules` and
      * `config/modules.php`), plus any explicit `$extraModules`.
      *

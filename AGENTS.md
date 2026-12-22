@@ -1,6 +1,6 @@
 # AGENTS.md — PhrameCMS Site & Custom Module Builder Playbook
 
-This project is built on **PhrameCMS** (`phramecms/cms`: `core` + 13 official modules: `logging`, `database`, `config`, `routing`, `user`, `entity`, `theme`, `form`, `proposal`, `api`, `mcp`, `cli`, `admin`) with thin application entrypoints:
+This project is built on **PhrameCMS** (`phramecms/cms`: `core` + all official modules — see [`phramecms/cms`](https://github.com/PhrameCMS/cms#included-modules)) with thin application entrypoints:
 
 - `public/index.php` — PSR-7/PSR-15 HTTP SAPI entrypoint (Admin UI at `/admin`, REST API at `/api/v1`, OpenAPI 3.1 at `/api/v1/openapi.json`, Streamable HTTP MCP at `/mcp`)
 - `bin/phrame` — CLI binary (`site:install`, `schema:install`, `user:login`, `user:password`, `modules:list`, `op:list`, `op:describe`, `op:run`, `--json`)
