@@ -23,6 +23,7 @@ use PhrameCms\User\Model\Role;
 use PhrameCms\User\Model\User;
 use PhrameCms\User\Operation\UserSetPasswordOperation;
 use PhrameCms\User\Security\AgentTokenManager;
+use PhrameCms\User\Security\AuthenticatedActor;
 use Psr\Clock\ClockInterface;
 use RuntimeException;
 use SensitiveParameter;
@@ -32,6 +33,9 @@ final readonly class SiteInstallCommand implements CommandInterface
     public const string COMMAND_NAME = 'site:install';
     public const string ADMIN_ROLE_ID = 'role_admin';
     public const string ADMIN_ROLE_NAME = 'admin';
+    public const string ANONYMOUS_ROLE_ID = AuthenticatedActor::ANONYMOUS_ROLE_ID;
+    public const string ANONYMOUS_ROLE_NAME = AuthenticatedActor::ANONYMOUS_ROLE_NAME;
+    public const string ANONYMOUS_ROLE_LABEL = 'Anonymous Visitor';
     public const string DEFAULT_ADMIN_USER = 'admin';
     public const string DEFAULT_ADMIN_EMAIL = 'admin@example.com';
     public const string DEFAULT_AGENT_NAME = 'local-dev-agent';
@@ -53,7 +57,7 @@ final readonly class SiteInstallCommand implements CommandInterface
 
     public function description(): string
     {
-        return 'Idempotently install database schemas, modules config, default admin role/user, and optional AI agent token';
+        return 'Idempotently install database schemas, modules config, default system roles, admin user, and optional AI agent token';
     }
 
     /**
@@ -126,6 +130,7 @@ final readonly class SiteInstallCommand implements CommandInterface
         $modulesConfigStatus = $this->ensureModulesConfigFile();
         $modulesConfigCreated = $modulesConfigStatus === 'created';
         $adminRole = $this->ensureAdminRole();
+        [$anonymousRole, $anonymousRoleCreated] = $this->ensureAnonymousRole();
         [$adminUser, $adminCreated, $generatedPassword] = $this->ensureAdminUser(
             username: $adminUsername,
             email: $adminEmail,
@@ -158,6 +163,8 @@ final readonly class SiteInstallCommand implements CommandInterface
                 'schema_installers' => $schemaReport->installers,
                 'tables_by_installer' => $schemaReport->tablesByInstaller,
                 'modules_config_created' => $modulesConfigCreated,
+                'anonymous_role_created' => $anonymousRoleCreated,
+                'anonymous_role' => $anonymousRole->toArray(),
                 'admin_created' => $adminCreated,
                 'admin_user' => $adminUser->toArray(),
             ];
@@ -188,6 +195,15 @@ final readonly class SiteInstallCommand implements CommandInterface
             ['Schemas installed', $schemasInstalled === [] ? '-' : implode(', ', $schemasInstalled)],
             ['Modules config', $modulesConfigLabel],
             ['Admin role', sprintf('%s (%s)', $adminRole->name, $adminRole->id)],
+            [
+                'Anonymous role',
+                sprintf(
+                    '%s (%s, %s)',
+                    $anonymousRole->name,
+                    $anonymousRole->id,
+                    $anonymousRoleCreated ? 'created' : 'existing',
+                ),
+            ],
             [
                 'Admin user',
                 sprintf('%s <%s> (%s)', $adminUser->username, $adminUser->email, $adminCreated ? 'created' : 'existing'),
@@ -267,6 +283,28 @@ final readonly class SiteInstallCommand implements CommandInterface
         $this->roles->save($role);
 
         return $role;
+    }
+
+    /**
+     * @return array{Role, bool}
+     */
+    private function ensureAnonymousRole(): array
+    {
+        $existing = $this->roles->findById(self::ANONYMOUS_ROLE_ID);
+        if ($existing !== null) {
+            return [$existing, false];
+        }
+
+        $role = new Role(
+            id: self::ANONYMOUS_ROLE_ID,
+            name: self::ANONYMOUS_ROLE_NAME,
+            label: self::ANONYMOUS_ROLE_LABEL,
+            permissions: [],
+        );
+
+        $this->roles->save($role);
+
+        return [$role, true];
     }
 
     /**

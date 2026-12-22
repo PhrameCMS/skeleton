@@ -379,6 +379,11 @@ final class EndToEndSmokeTest extends TestCase
         self::assertIsArray($installPayload);
         self::assertTrue($installPayload['ok']);
         self::assertTrue($installPayload['modules_config_created']);
+        self::assertTrue($installPayload['anonymous_role_created']);
+        self::assertIsArray($installPayload['anonymous_role']);
+        self::assertSame('role_anonymous', $installPayload['anonymous_role']['id']);
+        self::assertSame('anonymous', $installPayload['anonymous_role']['name']);
+        self::assertSame([], $installPayload['anonymous_role']['permissions']);
         self::assertTrue($installPayload['admin_created']);
         self::assertFileExists($sandbox . '/config/modules.php');
         self::assertSame(
@@ -412,6 +417,7 @@ final class EndToEndSmokeTest extends TestCase
         self::assertIsArray($reinstallPayload);
         self::assertTrue($reinstallPayload['ok']);
         self::assertFalse($reinstallPayload['modules_config_created']);
+        self::assertFalse($reinstallPayload['anonymous_role_created']);
         self::assertFalse($reinstallPayload['admin_created']);
         self::assertSame($customModulesConfig, file_get_contents($sandbox . '/config/modules.php'));
 
