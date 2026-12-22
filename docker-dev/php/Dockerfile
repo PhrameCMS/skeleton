@@ -35,6 +35,9 @@ RUN printf '%s\n' \
     'access.log = /proc/self/fd/2' \
     'clear_env = no' \
     'catch_workers_output = yes' \
-    > /usr/local/etc/php-fpm.d/zz-phrame.conf
+    > /usr/local/etc/php-fpm.d/zz-phrame.conf \
+    && printf '%s\n' \
+    'expose_php = Off' \
+    > /usr/local/etc/php/conf.d/zz-phrame.ini
 
 WORKDIR /app
