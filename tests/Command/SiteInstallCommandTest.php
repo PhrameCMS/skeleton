@@ -9,6 +9,7 @@ use App\AppConfig;
 use App\Command\SiteInstallCommand;
 use App\Tests\Fixtures\FullStackCustomModule;
 use App\Tests\Fixtures\TestSiteSeeder;
+use Nyholm\Psr7\ServerRequest;
 use PhrameCms\Cli\CliApplication;
 use PhrameCms\Cli\ExitCode;
 use PhrameCms\Cli\Input\CliInput;
@@ -18,6 +19,9 @@ use PhrameCms\Config\Storage\InMemoryConfigStorage;
 use PhrameCms\Config\Storage\InMemorySnapshotStore;
 use PhrameCms\Core\Clock\SystemClock;
 use PhrameCms\Core\Exception\ValidationException;
+use PhrameCms\Core\Operation\ExecutionContext;
+use PhrameCms\Core\Operation\OperationBus;
+use PhrameCms\Core\Operation\OperationRequest;
 use PhrameCms\Database\Contract\ConnectionInterface;
 use PhrameCms\Database\Driver\InMemoryConnection;
 use PhrameCms\Database\Schema\SchemaInstallRunner;
@@ -25,14 +29,17 @@ use PhrameCms\Entity\Storage\EntitySchemaInstaller;
 use PhrameCms\Logging\Config\LoggingConfig;
 use PhrameCms\Logging\Config\LogSink;
 use PhrameCms\Proposal\Storage\ProposalSchemaInstaller;
+use PhrameCms\Routing\HttpKernel;
 use PhrameCms\User\Contract\RoleRepositoryInterface;
 use PhrameCms\User\Contract\TokenAuthenticatorInterface;
 use PhrameCms\User\Contract\UserRepositoryInterface;
 use PhrameCms\User\Exception\DuplicateUserException;
+use PhrameCms\User\Model\Role;
 use PhrameCms\User\Model\User;
 use PhrameCms\User\Repository\DatabaseUserRepository;
 use PhrameCms\User\Schema\UserSchemaInstaller;
 use PhrameCms\User\Security\AgentTokenManager;
+use PhrameCms\User\Security\AuthenticatedActor;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use RecursiveDirectoryIterator;
@@ -121,6 +128,13 @@ final class SiteInstallCommandTest extends TestCase
         self::assertSame(['phrame_idempotency_records'], $payload['tables_by_installer']['phrame.database.idempotency'] ?? null);
         self::assertSame(['phrame_proposals'], $payload['tables_by_installer']['phrame.proposal'] ?? null);
         self::assertFalse($payload['modules_config_created']);
+        self::assertTrue($payload['anonymous_role_created']);
+        self::assertSame([
+            'id' => AuthenticatedActor::ANONYMOUS_ROLE_ID,
+            'name' => AuthenticatedActor::ANONYMOUS_ROLE_NAME,
+            'label' => SiteInstallCommand::ANONYMOUS_ROLE_LABEL,
+            'permissions' => [],
+        ], $payload['anonymous_role']);
         self::assertTrue($payload['admin_created']);
         self::assertIsArray($payload['admin_user']);
         self::assertSame('admin', $payload['admin_user']['username']);
@@ -140,13 +154,22 @@ final class SiteInstallCommandTest extends TestCase
         self::assertInstanceOf(RoleRepositoryInterface::class, $roles);
         $adminRole = $roles->findByName('admin');
         self::assertNotNull($adminRole);
+        self::assertSame(SiteInstallCommand::ADMIN_ROLE_ID, $adminRole->id);
         self::assertSame(['*'], $adminRole->permissions);
+
+        $anonymousRole = $roles->findById(AuthenticatedActor::ANONYMOUS_ROLE_ID);
+        self::assertNotNull($anonymousRole);
+        self::assertSame(AuthenticatedActor::ANONYMOUS_ROLE_ID, $anonymousRole->id);
+        self::assertSame(AuthenticatedActor::ANONYMOUS_ROLE_NAME, $anonymousRole->name);
+        self::assertSame(SiteInstallCommand::ANONYMOUS_ROLE_LABEL, $anonymousRole->label);
+        self::assertSame([], $anonymousRole->permissions);
 
         $users = $container->get(UserRepositoryInterface::class);
         self::assertInstanceOf(DatabaseUserRepository::class, $users);
         $adminUser = $users->findByUsername('admin');
         self::assertNotNull($adminUser);
         self::assertContains($adminRole->id, $adminUser->roleIds);
+        self::assertNotContains(AuthenticatedActor::ANONYMOUS_ROLE_ID, $adminUser->roleIds);
         self::assertTrue($users->verifyPassword($adminUser, $payload['generated_password']));
     }
 
@@ -181,6 +204,13 @@ final class SiteInstallCommandTest extends TestCase
 
         $payload = $this->decodeJson($stdout);
         self::assertTrue($payload['ok']);
+        self::assertTrue($payload['anonymous_role_created']);
+        self::assertSame([
+            'id' => AuthenticatedActor::ANONYMOUS_ROLE_ID,
+            'name' => AuthenticatedActor::ANONYMOUS_ROLE_NAME,
+            'label' => SiteInstallCommand::ANONYMOUS_ROLE_LABEL,
+            'permissions' => [],
+        ], $payload['anonymous_role']);
         self::assertTrue($payload['admin_created']);
         self::assertArrayNotHasKey('generated_password', $payload);
         self::assertArrayNotHasKey('agent_token', $payload);
@@ -199,6 +229,12 @@ final class SiteInstallCommandTest extends TestCase
         $adminUser = $users->findByUsername('rootadmin');
         self::assertNotNull($adminUser);
         self::assertTrue($users->verifyPassword($adminUser, 'Sup3rSecretPassword!'));
+
+        $roles = $container->get(RoleRepositoryInterface::class);
+        self::assertInstanceOf(RoleRepositoryInterface::class, $roles);
+        $anonymousRole = $roles->findById(AuthenticatedActor::ANONYMOUS_ROLE_ID);
+        self::assertNotNull($anonymousRole);
+        self::assertSame([], $anonymousRole->permissions);
     }
 
     public function testSecondRunIsIdempotentAndPreservesExistingAdminPassword(): void
@@ -221,6 +257,7 @@ final class SiteInstallCommandTest extends TestCase
         ]);
         self::assertSame(ExitCode::Ok, $firstExit);
         $firstPayload = $this->decodeJson($firstStdout);
+        self::assertTrue($firstPayload['anonymous_role_created']);
         self::assertTrue($firstPayload['admin_created']);
 
         $users = $container->get(UserRepositoryInterface::class);
@@ -240,6 +277,7 @@ final class SiteInstallCommandTest extends TestCase
 
         $secondPayload = $this->decodeJson($secondStdout);
         self::assertTrue($secondPayload['ok']);
+        self::assertFalse($secondPayload['anonymous_role_created']);
         self::assertFalse($secondPayload['admin_created']);
         self::assertArrayNotHasKey('generated_password', $secondPayload);
 
@@ -354,6 +392,8 @@ final class SiteInstallCommandTest extends TestCase
         self::assertSame('', $stderr);
         self::assertStringContainsString('PhrameCMS installation complete.', $stdout);
         self::assertStringContainsString('Modules config', $stdout);
+        self::assertStringContainsString('Anonymous role', $stdout);
+        self::assertStringContainsString('anonymous (role_anonymous, created)', $stdout);
         self::assertStringContainsString('Generated password (shown once)', $stdout);
         self::assertStringContainsString('Agent token (shown once)', $stdout);
         self::assertStringContainsString(AgentTokenManager::TOKEN_PREFIX, $stdout);
@@ -361,6 +401,7 @@ final class SiteInstallCommandTest extends TestCase
 
         [$secondExit, $secondStdout] = $this->runCli($cli, ['bin/phrame', 'site:install']);
         self::assertSame(ExitCode::Ok, $secondExit);
+        self::assertStringContainsString('anonymous (role_anonymous, existing)', $secondStdout);
         self::assertStringContainsString('admin <admin@example.com> (existing)', $secondStdout);
         self::assertStringNotContainsString('Generated password', $secondStdout);
         self::assertStringNotContainsString('Agent token (shown once)', $secondStdout);
@@ -807,6 +848,196 @@ final class SiteInstallCommandTest extends TestCase
         self::assertSame(ExitCode::Ok, $exitCode);
         self::assertIsArray($capturedJson);
         self::assertFalse($capturedJson['modules_config_created']);
+    }
+
+    public function testReRunPreservesExistingAnonymousRolePermissionsAndLabel(): void
+    {
+        $kernel = AppBootstrap::boot(new AppConfig(
+            projectRoot: $this->tempDir,
+            dsn: 'memory://',
+            configSyncDir: $this->tempDir . '/config/sync',
+            logging: self::testLogging(),
+        ));
+        $container = $kernel->container();
+        TestSiteSeeder::seedAdminUserOnly($container);
+
+        $cli = $container->get(CliApplication::class);
+        $roles = $container->get(RoleRepositoryInterface::class);
+        self::assertInstanceOf(CliApplication::class, $cli);
+        self::assertInstanceOf(RoleRepositoryInterface::class, $roles);
+
+        [$firstExit, $firstStdout, $firstStderr] = $this->runCli($cli, ['bin/phrame', 'site:install', '--json']);
+        self::assertSame(ExitCode::Ok, $firstExit);
+        self::assertSame('', $firstStderr);
+
+        $firstPayload = $this->decodeJson($firstStdout);
+        self::assertTrue($firstPayload['anonymous_role_created']);
+        self::assertSame([
+            'id' => AuthenticatedActor::ANONYMOUS_ROLE_ID,
+            'name' => AuthenticatedActor::ANONYMOUS_ROLE_NAME,
+            'label' => SiteInstallCommand::ANONYMOUS_ROLE_LABEL,
+            'permissions' => [],
+        ], $firstPayload['anonymous_role']);
+
+        // Grant read_published permissions and customize label on role_anonymous
+        $roles->save(new Role(
+            id: AuthenticatedActor::ANONYMOUS_ROLE_ID,
+            name: AuthenticatedActor::ANONYMOUS_ROLE_NAME,
+            label: 'Public Website Visitor',
+            permissions: ['entity.content.article.read_published'],
+        ));
+
+        // Re-running site:install MUST preserve existing permissions and label untouched
+        [$secondExit, $secondStdout, $secondStderr] = $this->runCli($cli, ['bin/phrame', 'site:install', '--json']);
+        self::assertSame(ExitCode::Ok, $secondExit);
+        self::assertSame('', $secondStderr);
+
+        $secondPayload = $this->decodeJson($secondStdout);
+        self::assertTrue($secondPayload['ok']);
+        self::assertFalse($secondPayload['anonymous_role_created']);
+        self::assertSame([
+            'id' => AuthenticatedActor::ANONYMOUS_ROLE_ID,
+            'name' => AuthenticatedActor::ANONYMOUS_ROLE_NAME,
+            'label' => 'Public Website Visitor',
+            'permissions' => ['entity.content.article.read_published'],
+        ], $secondPayload['anonymous_role']);
+
+        $reloaded = $roles->findById(AuthenticatedActor::ANONYMOUS_ROLE_ID);
+        self::assertNotNull($reloaded);
+        self::assertSame('Public Website Visitor', $reloaded->label);
+        self::assertSame(['entity.content.article.read_published'], $reloaded->permissions);
+    }
+
+    public function testFreshInstallPreservesDenyByDefaultForAnonymousRequestsUntilPermissionGranted(): void
+    {
+        $kernel = AppBootstrap::boot(new AppConfig(
+            projectRoot: $this->tempDir,
+            dsn: 'memory://',
+            configSyncDir: $this->tempDir . '/config/sync',
+            logging: self::testLogging(),
+        ));
+        $container = $kernel->container();
+        TestSiteSeeder::seedAdminUserOnly($container);
+
+        $cli = $container->get(CliApplication::class);
+        $authenticator = $container->get(TokenAuthenticatorInterface::class);
+        $bus = $container->get(OperationBus::class);
+        $httpKernel = $container->get(HttpKernel::class);
+        self::assertInstanceOf(CliApplication::class, $cli);
+        self::assertInstanceOf(TokenAuthenticatorInterface::class, $authenticator);
+        self::assertInstanceOf(OperationBus::class, $bus);
+        self::assertInstanceOf(HttpKernel::class, $httpKernel);
+
+        [$installExit, $installStdout, $installStderr] = $this->runCli($cli, [
+            'bin/phrame',
+            'site:install',
+            '--issue-agent-token',
+            '--agent-name=install-check-bot',
+            '--agent-scopes=*',
+            '--json',
+        ]);
+        self::assertSame(ExitCode::Ok, $installExit);
+        self::assertSame('', $installStderr);
+
+        $installPayload = $this->decodeJson($installStdout);
+        self::assertTrue($installPayload['anonymous_role_created']);
+        self::assertIsArray($installPayload['anonymous_role']);
+        self::assertSame([], $installPayload['anonymous_role']['permissions']);
+        self::assertIsArray($installPayload['agent_token']);
+        $adminToken = $installPayload['agent_token']['plaintext_token'];
+        self::assertIsString($adminToken);
+        $adminActor = $authenticator->authenticate($adminToken);
+
+        // Provision a published content item via OperationBus
+        $bus->execute(new OperationRequest(
+            operation: 'entity_type.create',
+            input: ['id' => 'content', 'label' => 'Content'],
+            context: new ExecutionContext(actor: $adminActor, correlationId: 'anon-deny-1'),
+        ));
+        $bus->execute(new OperationRequest(
+            operation: 'bundle.create',
+            input: ['entity_type' => 'content', 'id' => 'article', 'label' => 'Article'],
+            context: new ExecutionContext(actor: $adminActor, correlationId: 'anon-deny-2'),
+        ));
+        $bus->execute(new OperationRequest(
+            operation: 'field_storage.create',
+            input: ['entity_type' => 'content', 'name' => 'title', 'type' => 'string'],
+            context: new ExecutionContext(actor: $adminActor, correlationId: 'anon-deny-3'),
+        ));
+        $bus->execute(new OperationRequest(
+            operation: 'field_instance.attach',
+            input: [
+                'entity_type' => 'content',
+                'bundle' => 'article',
+                'field_name' => 'title',
+                'label' => 'Title',
+                'required' => true,
+            ],
+            context: new ExecutionContext(actor: $adminActor, correlationId: 'anon-deny-4'),
+        ));
+        $created = $bus->execute(new OperationRequest(
+            operation: 'entity.create',
+            input: [
+                'entity_type' => 'content',
+                'bundle' => 'article',
+                'fields' => ['title' => 'Hello Anonymous World'],
+            ],
+            context: new ExecutionContext(actor: $adminActor, correlationId: 'anon-deny-5'),
+        ));
+        self::assertIsArray($created->data['entity'] ?? null);
+        $articleId = $created->data['entity']['id'] ?? null;
+        self::assertIsString($articleId);
+
+        $bus->execute(new OperationRequest(
+            operation: 'entity.transition',
+            input: ['id' => $articleId, 'state' => 'published'],
+            context: new ExecutionContext(actor: $adminActor, correlationId: 'anon-deny-6'),
+        ));
+
+        // Strict deny-by-default: even though role_anonymous is pre-seeded, it has zero permissions
+        // so unauthenticated reads MUST still receive 401 Unauthorized.
+        $deniedList = $httpKernel->handle(new ServerRequest('GET', '/api/v1/content/content/article'));
+        self::assertSame(401, $deniedList->getStatusCode(), (string) $deniedList->getBody());
+
+        $deniedGet = $httpKernel->handle(new ServerRequest(
+            'GET',
+            sprintf('/api/v1/content/content/article/%s', rawurlencode($articleId)),
+        ));
+        self::assertSame(401, $deniedGet->getStatusCode(), (string) $deniedGet->getBody());
+
+        // Explicitly granting read_published on role_anonymous unlocks public published reads
+        $bus->execute(new OperationRequest(
+            operation: 'role.update',
+            input: [
+                'role_id' => AuthenticatedActor::ANONYMOUS_ROLE_ID,
+                'permissions' => ['entity.content.article.read_published'],
+            ],
+            context: new ExecutionContext(actor: $adminActor, correlationId: 'anon-deny-7'),
+        ));
+
+        $allowedList = $httpKernel->handle(new ServerRequest('GET', '/api/v1/content/content/article'));
+        self::assertSame(200, $allowedList->getStatusCode(), (string) $allowedList->getBody());
+
+        $allowedGet = $httpKernel->handle(new ServerRequest(
+            'GET',
+            sprintf('/api/v1/content/content/article/%s', rawurlencode($articleId)),
+        ));
+        self::assertSame(200, $allowedGet->getStatusCode(), (string) $allowedGet->getBody());
+
+        // Re-running site:install keeps the granted read_published permission intact
+        [$reinstallExit, $reinstallStdout, $reinstallStderr] = $this->runCli($cli, ['bin/phrame', 'site:install', '--json']);
+        self::assertSame(ExitCode::Ok, $reinstallExit);
+        self::assertSame('', $reinstallStderr);
+        $reinstallPayload = $this->decodeJson($reinstallStdout);
+        self::assertFalse($reinstallPayload['anonymous_role_created']);
+        self::assertIsArray($reinstallPayload['anonymous_role']);
+        self::assertSame(['entity.content.article.read_published'], $reinstallPayload['anonymous_role']['permissions']);
+
+        $stillAllowedGet = $httpKernel->handle(new ServerRequest(
+            'GET',
+            sprintf('/api/v1/content/content/article/%s', rawurlencode($articleId)),
+        ));
+        self::assertSame(200, $stillAllowedGet->getStatusCode(), (string) $stillAllowedGet->getBody());
     }
 
     public function testSiteInstallCommandHasZeroSymfonyConsoleImports(): void
